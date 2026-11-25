@@ -839,8 +839,6 @@ html, body {
 .budget-check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--spec-text-dim); cursor: pointer; }
 .budget-flabel { font-size: 12px; color: var(--spec-text-dim); }
 /* Watch Approval modal: label above a full-width input */
-.wa-field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 0; }
-.wa-field .modal-input { width: 100%; }
 .budget-handoff { display: flex; gap: 8px; margin: 16px 0 4px; }
 .budget-handoff .modal-btn-confirm { flex: 1; }
 #perf-desc { min-height: 58px; resize: vertical; margin-bottom: 12px; }
