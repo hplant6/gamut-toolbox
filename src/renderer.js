@@ -3601,6 +3601,28 @@ async function openStatusKebabMenu(btn) {
 // so the tab opens with the session ready and a toast says which command to type.
 const LOOP_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6"/><path d="M2.5 2v3h3"/><path d="M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9"/><path d="M13.5 14v-3h-3"/></svg>';
+// A tab attached to a loop's tmux session — reusing one that's already open for it.
+function openLoopTab(name, projectId) {
+  const attach = `tmux attach -t '=${name}'`;
+  const open = [...sessions.values()].find(x => x.type !== 'acp' && x.command === attach);
+  if (open) { switchSession(open.id); return open.id; }
+  return createSession(`Loop · ${name.replace(/^loop-/, '')}`, attach, false, false, undefined, projectId);
+}
+
+// Loops tab → "Open": tag the tab to the project whose folder the loop runs in, if any
+// (loop cwds are WSL paths; project roots are Windows paths).
+ipcRenderer.on(IPC.LOOP_OPEN, (_, { name, cwd } = {}) => {
+  if (!/^loop-[A-Za-z0-9_-]+$/.test(name || '')) return;
+  const norm = p => String(p || '').replace(/^\/mnt\/([a-z])\//i, (_, d) => d.toUpperCase() + ':/').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  let pid = '';
+  try {
+    const want = norm(cwd);
+    const p = JSON.parse(localStorage.getItem(LS.projects) || '[]').find(x => x.rootDir && want && (want === norm(x.rootDir) || want.startsWith(norm(x.rootDir) + '/')));
+    pid = (p && p.id) || '';
+  } catch (_) {}
+  openLoopTab(name, pid || currentProjectId());
+});
+
 function createLoopButton(id) {
   const btn = document.createElement('button');
   btn.className = 'status-loop';
@@ -3621,11 +3643,7 @@ function createLoopButton(id) {
     catch (err) { r = { ok: false, error: (err && err.message) || 'Hand-off failed.' }; }
     finally { btn.disabled = false; btn.classList.remove('busy'); }
     if (!r || !r.ok) { showToast((r && r.error) || 'Hand-off failed.', { duration: 6000 }); return; }
-    // Reuse an open tab already attached to this loop instead of stacking another.
-    const attach = `tmux attach -t '=${r.name}'`;
-    const open = [...sessions.values()].find(x => x.type !== 'acp' && x.command === attach);
-    if (open) switchSession(open.id);
-    else createSession(`Loop · ${r.name.replace(/^loop-/, '')}`, attach, false, false, undefined, s.projectId || '');
+    openLoopTab(r.name, s.projectId || '');
     const pr = r.pr;
     const what = r.existed ? 'Reattached to the running loop.'
       : !pr ? 'No PR on this branch yet — type /ship in the terminal to open one and start the loop.'
@@ -6444,7 +6462,7 @@ const TAB_TYPES = {
   storybook: { label: 'Storybook' },
   loops:     { label: 'Loops' },   // Loopdeck — every PR loop + what needs you (main starts it on open)
 };
-const LOOPDECK_URL = 'http://localhost:4777/';   // keep in sync with main.js
+const LOOPDECK_URL = 'http://localhost:4777/?gamut=1';   // keep in sync with main.js
 const BUILTIN_TAB_ORDER = Object.keys(TAB_TYPES);
 
 function defaultTabFor(type) {

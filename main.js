@@ -2431,7 +2431,9 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
       if (!view._loopdeckLinks) {
         view._loopdeckLinks = true;
         view.webContents.setWindowOpenHandler(({ url: u }) => {
-          if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
+          const m = /^gamut:\/\/attach\/(loop-[A-Za-z0-9_-]+)(?:\?cwd=(.*))?$/.exec(u);
+          if (m) uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '' });
+          else if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
           return { action: 'deny' };
         });
       }
@@ -2447,7 +2449,9 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
 // isn't answering (WSL-side on Windows, native on macOS), then reloads the view once
 // it is. If ~/loopdeck isn't there the start simply fails and the view shows the
 // connection error — Gamut works the same without it.
-const LOOPDECK_URL = 'http://localhost:4777/';
+// ?gamut=1 tells the page it's inside Gamut, so it offers "Open" (gamut://attach/…)
+// instead of a tmux command to copy.
+const LOOPDECK_URL = 'http://localhost:4777/?gamut=1';
 let _loopdeckStarting = null;
 function loopdeckUp() {
   return new Promise(resolve => {

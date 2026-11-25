@@ -213,7 +213,8 @@ const IPC = Object.freeze({
   PTY_RESIZE: 'pty-resize',
   PTY_RESTART: 'pty-restart',
   PTY_SPAWN: 'pty-spawn',
-  LOOP_HANDOFF: 'loop-handoff',       // chat → a tmux-backed Claude terminal that carries the conversation on
+  LOOP_HANDOFF: 'loop-handoff',
+  LOOP_OPEN: 'loop-open',             // Loops tab "Open" → a tab attached to that loop's tmux session       // chat → a tmux-backed Claude terminal that carries the conversation on
   REGISTER_BROWSER_TOOLS: 'register-browser-tools',
   RENDERER_READY: 'renderer-ready',
   RIGHT_PANEL_MODE: 'right-panel-mode',
