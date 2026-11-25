@@ -62,7 +62,8 @@ const LS = {
   moveSnap:       'cathode-move-snap',              // Move tool: snap drops to elements ('0' = free arrows)
   hermesSetup:    'cathode-hermes-setup-dismissed', // Hermes setup card dismissed
   profilesAcpV2:  'cathode-profiles-acpv2',         // one-time profile→ACP migration flag
-  codeTabRetired: 'cathode-code-tab-retired',       // one-time code-tab retirement flag
+  codeTabRetired: 'cathode-code-tab-retired',
+  loopsTabAdded: 'cathode-loops-tab-added',        // one-time: add the Loops tab to saved tab configs       // one-time code-tab retirement flag
   projects:       'cathode-projects',               // project registry [{id,name,rootDir,lastActiveAt}]
   activeProject:  'cathode-active-project',          // id of the active project
   pickShowAll:    'cathode-pick-show-all',           // Box/Lasso: show the elements the scan ranked out
@@ -6425,6 +6426,7 @@ const TAB_ICONS = {
   url:       `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><circle cx="9" cy="9" r="7"/><path d="M9 2c0 0-2.5 3-2.5 7s2.5 7 2.5 7"/><path d="M9 2c0 0 2.5 3 2.5 7S9 16 9 16"/><line x1="2" y1="9" x2="16" y2="9"/><path d="M2.75 6h12.5"/><path d="M2.75 12h12.5"/></g></svg>`,
   code:      `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="1.75" y="2.75" width="14.5" height="12.5" rx="2"/><circle cx="4.25" cy="5.25" r=".75" fill="currentColor" stroke="none"/><circle cx="6.75" cy="5.25" r=".75" fill="currentColor" stroke="none"/><polyline points="10.75 12.25 13 10 10.75 7.75"/><polyline points="7.25 12.25 5 10 7.25 7.75"/></g></svg>`,
   console:   `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="1.75" y="2.75" width="14.5" height="12.5" rx="2"/><polyline points="4.75 7 7.25 9 4.75 11"/><line x1="8.75" y1="11.5" x2="12.5" y2="11.5"/></g></svg>`,
+  loops:     `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6"/><path d="M2.5 2v3h3"/><path d="M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9"/><path d="M13.5 14v-3h-3"/></svg>`,
   diff:      `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><circle cx="4.75" cy="4" r="1.75"/><circle cx="4.75" cy="14" r="1.75"/><path d="M4.75 5.75v6.5"/><path d="M13.25 14V8.5c0-1.1-.9-2-2-2H8.5"/><polyline points="10.5 4.25 8 6.5 10.5 8.75"/></g></svg>`,
 };
 
@@ -6492,7 +6494,9 @@ const TAB_TYPES = {
   console:   { label: 'Console' },
   figma:     { label: 'Figma' },
   storybook: { label: 'Storybook' },
+  loops:     { label: 'Loops' },   // Loopdeck — every PR loop + what needs you (main starts it on open)
 };
+const LOOPDECK_URL = 'http://localhost:4777/';   // keep in sync with main.js
 const BUILTIN_TAB_ORDER = Object.keys(TAB_TYPES);
 
 function defaultTabFor(type) {
@@ -6531,6 +6535,11 @@ let tabsConfig = (() => {
           const at = Math.max(0, cfg.findIndex(t => t.type === 'diff')) + 1;
           cfg.splice(at, 0, defaultTabFor('console'));
           changed = true;
+        }
+        // Add the Loops tab once to older configs; removing it afterwards sticks.
+        if (!localStorage.getItem(LS.loopsTabAdded)) {
+          if (!cfg.find(t => t.type === 'loops')) { cfg.push(defaultTabFor('loops')); changed = true; }
+          localStorage.setItem(LS.loopsTabAdded, '1');
         }
         if (changed) localStorage.setItem(LS.tabs, JSON.stringify(cfg));
         return cfg;   // only a validated array — non-array JSON falls through to defaults
@@ -6604,7 +6613,7 @@ function activateViewTab(tabId, silent = false) {
   // The Code Viewer, Console and Changes tabs have no live web page, so none of
   // the page tools apply — hide every always-visible pick tool there.
   // `disabled` also blocks their Alt-hotkeys.
-  const noPageTools = isCode || isConsole || isDiff;
+  const noPageTools = isCode || isConsole || isDiff || tab.type === 'loops';
   // No live page → hide the whole tool rail (not just its buttons), so the divider
   // grips close the gap and the corner fillets vanish. Covers Code, Console & Changes.
   document.getElementById('toolbar')?.classList.toggle('no-page-tools', noPageTools);
@@ -6618,7 +6627,7 @@ function activateViewTab(tabId, silent = false) {
   if (isDiff) window.__onDiffTabActive?.();
   else window.__onDiffTabInactive?.();
   if (!silent) {
-    const mode = tab.type === 'url' ? 'url:' + tab.url : tab.type;
+    const mode = tab.type === 'url' ? 'url:' + tab.url : tab.type === 'loops' ? 'url:' + LOOPDECK_URL : tab.type;
     ipcRenderer.send(IPC.RIGHT_PANEL_MODE, mode);
     updateWfEmpty();   // re-evaluate when the user switches view tabs (guarded to user actions to avoid init TDZ)
   }

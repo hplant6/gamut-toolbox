@@ -2424,10 +2424,58 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
   if (typeof mode !== 'string') return;   // don't poison rightPanelMode with a bad payload
   rightPanelMode = mode;
   if (mode === 'figma' && !figmaView) createFigmaView();
-  if (mode.startsWith('url:')) ensureCustomView(mode.slice(4));
+  if (mode.startsWith('url:')) {
+    const url = mode.slice(4);
+    const view = ensureCustomView(url);
+    if (url === LOOPDECK_URL) {
+      // PR / Chromatic links go to the system browser, where GitHub and Chromatic are signed in.
+      if (!view._loopdeckLinks) {
+        view._loopdeckLinks = true;
+        view.webContents.setWindowOpenHandler(({ url: u }) => {
+          if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
+          return { action: 'deny' };
+        });
+      }
+      ensureLoopdeck();
+    }
+  }
   repositionAll();
   slRetarget();   // a pinned Sliders panel follows the page that's showing
 });
+
+// ── Loops tab: Loopdeck (~/loopdeck, a separate project) ──────────
+// The tab is just a panel view on Loopdeck's page. Opening it starts the server if it
+// isn't answering (WSL-side on Windows, native on macOS), then reloads the view once
+// it is. If ~/loopdeck isn't there the start simply fails and the view shows the
+// connection error — Gamut works the same without it.
+const LOOPDECK_URL = 'http://localhost:4777/';
+let _loopdeckStarting = null;
+function loopdeckUp() {
+  return new Promise(resolve => {
+    const req = require('http').get('http://127.0.0.1:4777/api/state', { timeout: 1500 }, res => { res.resume(); resolve(res.statusCode === 200); });
+    req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+function ensureLoopdeck() {
+  if (_loopdeckStarting) return _loopdeckStarting;
+  _loopdeckStarting = (async () => {
+    if (await loopdeckUp()) return;
+    // Inside its own tmux session: a plain background process dies when wsl.exe exits,
+    // tmux's server doesn't. "loopdeck" is outside the loop-* names it watches.
+    await wslExecFile(['bash', '-lc',
+      'cd ~/loopdeck 2>/dev/null && mkdir -p ~/.local/state && { tmux has-session -t =loopdeck 2>/dev/null || '
+      + 'tmux new-session -d -s loopdeck -c ~/loopdeck "node server.js >> ~/.local/state/loopdeck.log 2>&1"; }'], 8000);
+    for (let i = 0; i < 16; i++) {
+      await new Promise(r => setTimeout(r, 400));
+      if (await loopdeckUp()) {
+        const v = customViews.get(LOOPDECK_URL);
+        if (v && !v.webContents.isDestroyed()) v.webContents.reload();
+        return;
+      }
+    }
+  })().finally(() => { _loopdeckStarting = null; });
+  return _loopdeckStarting;
+}
 
 ipcMain.on(IPC.DESTROY_CUSTOM_VIEW, (_, url) => destroyCustomView(url));
 
