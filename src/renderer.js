@@ -4457,7 +4457,9 @@ function handleAcpUpdate(s, update) {
       // (sending the "/name" as prompt text is the correct ACP invocation) instead
       // of the model just describing a command the session can't run.
       s.availableCommands = (update.availableCommands || [])
-        .map(c => ({ cmd: '/' + String(c.name || '').replace(/^\//, ''), desc: c.description || '' }))
+        // `input.hint` is the argument hint ("[low|medium|high] [--fix]…") — the slash
+        // menu turns it into a second-level picker once the command is chosen.
+        .map(c => ({ cmd: '/' + String(c.name || '').replace(/^\//, ''), desc: c.description || '', hint: (c.input && c.input.hint) || '' }))
         .filter(c => c.cmd.length > 1);
       break;
   }
@@ -12534,17 +12536,42 @@ function getSavedPromptsEntry() {
   };
 }
 
+// The active ACP session's advertised commands (the ones that actually run headless),
+// or null when it hasn't reported any — callers fall back to SLASH_COMMANDS for the menu.
+function activeCommandList() {
+  const s = sessions.get(activeId);
+  return (s && s.type === 'acp' && Array.isArray(s.availableCommands) && s.availableCommands.length)
+    ? s.availableCommands : null;
+}
+
+// "/name" when a message is a slash command, else null. A single path segment only, so a
+// message that opens with a path ("/mnt/c/… is full") isn't mistaken for one.
+function slashCommandOf(text) {
+  const m = /^\/[\w:.-]+(?=\s|$)/.exec(String(text || '').trimStart());
+  return m ? m[0] : null;
+}
+let _slashWarnedFor = null;   // the draft the "isn't a command here" toast was shown for
+
+// The first argument's fixed choices from a hint like "[low|medium|high] [--fix] …" or
+// "<on|off>", else []. Free-form hints ("[interval] [prompt]") have no choices.
+function slashHintChoices(hint) {
+  const m = /^\s*[[<]?\s*([\w.-]+(?:\s*\|\s*[\w.-]+)+)\s*[\]>]?/.exec(hint || '');
+  return m ? m[1].split('|').map(x => x.trim()).filter(Boolean) : [];
+}
+
 function showSlashMenu(query) {
   slashMenuView = 'commands';
+  const commandSource = activeCommandList() || SLASH_COMMANDS;
+  // Past the command name: the argument picker for that command, if it takes any.
+  const sp = query.search(/\s/);
+  if (sp > 0) {
+    const c = commandSource.find(x => x.cmd === query.slice(0, sp));
+    if (c && c.hint) showSlashArgs(c, query.slice(sp).replace(/^\s+/, ''));
+    else hideSlashMenu();
+    return;
+  }
   const entry = getSavedPromptsEntry();
   const savedMatches = entry.cmd.startsWith(query);
-  // Prefer the active ACP session's advertised commands (the ones that actually run
-  // headless); fall back to the built-in list only if the session hasn't reported any.
-  const activeSess = sessions.get(activeId);
-  const commandSource = (activeSess && activeSess.type === 'acp'
-      && Array.isArray(activeSess.availableCommands) && activeSess.availableCommands.length)
-    ? activeSess.availableCommands
-    : SLASH_COMMANDS;
   const filtered = commandSource.filter(c => c.cmd.startsWith(query));
   if (!savedMatches && !filtered.length) { hideSlashMenu(); return; }
   const allItems = savedMatches ? [entry, ...filtered] : filtered;
@@ -12553,12 +12580,39 @@ function showSlashMenu(query) {
     const item = document.createElement('div');
     item.className = 'slash-item' + (i === 0 ? ' focused' : '');
     item.dataset.cmd = c.cmd;
+    if (c.hint) item.dataset.hasArgs = 'true';
     const cmd  = document.createElement('span'); cmd.className  = 'slash-cmd';  cmd.textContent = c.label || c.cmd;
     const desc = document.createElement('span'); desc.className = 'slash-desc'; desc.textContent = c.desc;
     item.appendChild(cmd); item.appendChild(desc);
     slashMenu.appendChild(item);
   });
   slashFocusIdx = 0;
+  slashMenu.classList.add('visible');
+  slashVisible = true;
+}
+
+// Second level: the command's argument hint as a header, plus its first argument's
+// choices (filtered by what's typed). Nothing is pre-focused, so Enter sends the line as
+// typed — the arrows pick a choice. Once past the first argument only the hint stays.
+function showSlashArgs(c, argText) {
+  slashMenuView = 'args';
+  const choices = /\s/.test(argText) ? [] : slashHintChoices(c.hint).filter(x => x.startsWith(argText) && x !== argText);
+  slashMenu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'slash-args-hint';
+  const name = document.createElement('span'); name.className = 'slash-cmd'; name.textContent = c.cmd;
+  const hint = document.createElement('span'); hint.className = 'slash-desc'; hint.textContent = c.hint;
+  head.appendChild(name); head.appendChild(hint);
+  slashMenu.appendChild(head);
+  choices.forEach(x => {
+    const item = document.createElement('div');
+    item.className = 'slash-item slash-arg';
+    item.dataset.cmd = `${c.cmd} ${x} `;
+    const v = document.createElement('span'); v.className = 'slash-cmd'; v.textContent = x;
+    item.appendChild(v);
+    slashMenu.appendChild(item);
+  });
+  slashFocusIdx = -1;
   slashMenu.classList.add('visible');
   slashVisible = true;
 }
@@ -12695,8 +12749,11 @@ function showSPEditMode(editIdx) {
 function moveFocus(delta) {
   const items = slashMenu.querySelectorAll('.slash-item');
   if (!items.length) return;
-  items[slashFocusIdx].classList.remove('focused');
-  slashFocusIdx = (slashFocusIdx + delta + items.length) % items.length;
+  if (items[slashFocusIdx]) items[slashFocusIdx].classList.remove('focused');
+  // The argument picker opens with nothing focused (-1): Down → first, Up → last.
+  slashFocusIdx = slashFocusIdx < 0
+    ? (delta > 0 ? 0 : items.length - 1)
+    : (slashFocusIdx + delta + items.length) % items.length;
   items[slashFocusIdx].classList.add('focused');
   items[slashFocusIdx].scrollIntoView({ block: 'nearest' });
 }
@@ -12706,6 +12763,9 @@ function commitSlash(cmd) {
     showSavedPromptsView();
     return;
   }
+  // A command that takes arguments gets a trailing space and opens its argument picker.
+  const hasArgs = !!slashMenu.querySelector(`.slash-item[data-has-args="true"][data-cmd="${CSS.escape(cmd)}"]`);
+  if (hasArgs) cmd += ' ';
   const val       = uiTextarea.value;
   const pos       = uiTextarea.selectionStart;
   const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
@@ -12714,6 +12774,7 @@ function commitSlash(cmd) {
   hideSlashMenu();
   autoResize(uiTextarea);
   uiTextarea.focus();
+  if (hasArgs) { const q = getSlashQuery(); if (q !== null) showSlashMenu(q); }
 }
 
 // Keep focus in textarea when clicking menu items
@@ -12752,10 +12813,11 @@ uiTextarea.addEventListener('keydown', e => {
       if (e.key === 'ArrowDown')                { e.preventDefault(); moveFocus(1);  return; }
       if (e.key === 'ArrowUp')                  { e.preventDefault(); moveFocus(-1); return; }
       if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
         const focused = slashMenu.querySelector('.slash-item.focused');
-        if (focused) commitSlash(focused.dataset.cmd);
-        return;
+        if (focused) { e.preventDefault(); commitSlash(focused.dataset.cmd); return; }
+        // Argument picker with nothing chosen: Enter sends the line as typed.
+        hideSlashMenu();
+        if (e.key === 'Tab') { e.preventDefault(); return; }
       }
       if (e.key === 'Escape') { e.preventDefault(); hideSlashMenu(); return; }
     }
@@ -12832,12 +12894,30 @@ function sendUiMessage() {
     ? figma.map(f => `[Figma: ${f.title}]`).join(' ') + (raw.trim() ? '\n' + raw : '')
     : raw;
 
-  let text = (sbConfig && sbConfig.autoInject && !sbAgentLinkOff())
-    ? sbContextText(sbConfig) + '\n\n' + body
-    : body;
+  // A slash command only runs when "/name" is the very first thing the agent receives.
+  // The Storybook context and the lenses below are PREPENDED, which silently turned every
+  // command into plain text whenever either was on — so a command goes out untouched.
+  const slash = slashCommandOf(body);
+  if (slash) {
+    // A command the session didn't advertise (e.g. /steward, which Claude Code only
+    // offers in its own terminal) would just be read as a chat message. Say so once;
+    // a second Enter on the same text sends it anyway.
+    const cmds = activeCommandList();
+    if (cmds && !cmds.some(c => c.cmd === slash) && _slashWarnedFor !== raw) {
+      _slashWarnedFor = raw;
+      showToast(`${slash} isn't a command this chat can run, so the agent would read it as a normal message. Press Enter again to send it anyway.`, { duration: 7000 });
+      msgHistory.pop(); historyIdx = msgHistory.length;   // not sent — don't keep it in history
+      return;
+    }
+  }
+  _slashWarnedFor = null;
+  let text = slash ? body.trimStart()
+    : (sbConfig && sbConfig.autoInject && !sbAgentLinkOff())
+      ? sbContextText(sbConfig) + '\n\n' + body
+      : body;
   // Response lenses (persona framing + caveman terseness): prepend to the agent-facing
   // text only — the chat `display` stays clean (the toolbar shows which lenses are on).
-  text = applyLenses(text);
+  if (!slash) text = applyLenses(text);
   routeToActiveSession(text, display, images, { figma, attach });
   clearFigmaChips();
   uiTextarea.value = '';

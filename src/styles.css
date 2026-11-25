@@ -4012,6 +4012,17 @@ html, body {
 }
 .slash-desc { color: var(--text-dim); font-size: 11px; flex: 1; }
 
+/* ── Argument picker: the chosen command's hint, then its first argument's choices ── */
+.slash-args-hint {
+  display: flex; align-items: baseline; gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: default;
+}
+.slash-args-hint:last-child { border-bottom: none; }
+.slash-args-hint .slash-desc { font-family: var(--font-mono); }
+.slash-item.slash-arg { padding-left: 24px; }
+
 /* ── Saved prompts sub-view ── */
 .sp-header {
   display: flex; align-items: center; gap: 8px;
