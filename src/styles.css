@@ -2133,6 +2133,21 @@ html, body {
 }
 .status-kebab:hover { background: transparent; color: var(--spec-text-dim); }
 .status-kebab + .notif-toggle { margin-left: 2px; }
+/* Hand-off-to-loop button: same resting/hover shades as the kebab, which it now leads. */
+.status-loop {
+  margin-left: auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0;
+  border: none; background: transparent;
+  color: var(--spec-text-faint);
+  cursor: pointer; border-radius: 4px;
+  transition: color 0.15s;
+}
+.status-loop:hover { background: transparent; color: var(--spec-text-dim); }
+.status-loop.busy { color: var(--accent); cursor: progress; }
+.status-loop.busy svg { animation: status-loop-spin 1s linear infinite; }
+@keyframes status-loop-spin { to { transform: rotate(360deg); } }
+.status-loop + .status-kebab { margin-left: 2px; }
 #status-kebab-menu .status-kebab-row {
   display: flex; align-items: center; justify-content: space-between; gap: 14px;
 }

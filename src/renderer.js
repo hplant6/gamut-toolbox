@@ -1022,6 +1022,7 @@ function createAcpSession(id, name, agent = 'claude', command = 'claude', resume
   statusEl.appendChild(statusDivEl);
   statusEl.appendChild(statusFlagsEl);
   statusEl.appendChild(stopEl);
+  if (agent === 'claude') statusEl.appendChild(createLoopButton(id));   // left of the kebab
   statusEl.appendChild(createStatusKebab());   // sits left of the bell
   statusEl.appendChild(createNotifToggle());
   statusEl.addEventListener('click', () => interruptActiveSession());
@@ -3591,6 +3592,47 @@ async function openStatusKebabMenu(btn) {
     document.removeEventListener('mousedown', close, true);
   };
   setTimeout(() => document.addEventListener('mousedown', close, true), 0);
+}
+
+// "Hand off to a loop": fork this chat into a terminal Claude that survives Gamut
+// restarts (main.js LOOP_HANDOFF → a detached tmux session), then open a tab that
+// attaches to it. The PR loops (/ship, /steward) only start from a line the user types,
+// so the tab opens with the session ready and a toast says which command to type.
+const LOOP_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6"/><path d="M2.5 2v3h3"/><path d="M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9"/><path d="M13.5 14v-3h-3"/></svg>';
+function createLoopButton(id) {
+  const btn = document.createElement('button');
+  btn.className = 'status-loop';
+  btn.title = 'Hand off to a loop — continue this chat in a terminal that keeps running (type /ship or /steward there)';
+  btn.innerHTML = LOOP_ICON;
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();                                  // the status bar itself interrupts the agent
+    if (btn.disabled) return;
+    const s = acpSession(id);
+    if (!s || s.status === 'connecting' || s.status === 'closed' || s.status === 'error') {
+      showToast('Wait for the chat to connect before handing it off.', { duration: 3000 }); return;
+    }
+    let project = '';
+    try { const p = JSON.parse(localStorage.getItem(LS.projects) || '[]').find(x => x.id === s.projectId); project = (p && p.name) || ''; } catch (_) {}
+    btn.disabled = true; btn.classList.add('busy');
+    let r;
+    try { r = await ipcRenderer.invoke(IPC.LOOP_HANDOFF, { id, project }); }
+    catch (err) { r = { ok: false, error: (err && err.message) || 'Hand-off failed.' }; }
+    finally { btn.disabled = false; btn.classList.remove('busy'); }
+    if (!r || !r.ok) { showToast((r && r.error) || 'Hand-off failed.', { duration: 6000 }); return; }
+    // Reuse an open tab already attached to this loop instead of stacking another.
+    const attach = `tmux attach -t '=${r.name}'`;
+    const open = [...sessions.values()].find(x => x.type !== 'acp' && x.command === attach);
+    if (open) switchSession(open.id);
+    else createSession(`Loop · ${r.name.replace(/^loop-/, '')}`, attach, false, false, undefined, s.projectId || '');
+    const pr = r.pr;
+    const what = r.existed ? 'Reattached to the running loop.'
+      : !pr ? 'No PR on this branch yet — type /ship in the terminal to open one and start the loop.'
+      : pr.state === 'OPEN' ? `PR #${pr.number} is open — type /steward in the terminal to start the loop.`
+      : `PR #${pr.number} is ${pr.state.toLowerCase()} — nothing to loop on unless you open a new one (/ship).`;
+    showToast(what, { duration: 9000 });
+  });
+  return btn;
 }
 
 function createStatusKebab() {

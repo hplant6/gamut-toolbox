@@ -3550,6 +3550,50 @@ ipcMain.on(IPC.ACP_SPAWN, (_, { id, model, agent, resume, cwd } = {}) => {
   });
 });
 
+// ── Loop hand-off: chat → a long-running Claude terminal ─────────
+// /steward and /ship (the PR loops) only exist in Claude Code's own terminal and only
+// start from a line the user types, so a chat can't run them. This forks the chat's
+// conversation into a terminal Claude (same cwd, auto mode) inside a detached tmux
+// session; the renderer then opens a tab that merely ATTACHES to it. The loop therefore
+// outlives the tab and Gamut restarts, and a dashboard can find it by its tmux name
+// ("loop-<project>-<branch>"). The user types the command — Gamut never types it.
+// Resolves { ok, name, pr: { number, state } | null, existed } or { ok:false, error }.
+ipcMain.handle(IPC.LOOP_HANDOFF, async (_, { id, project } = {}) => {
+  const e = acpSessions.get(id);
+  if (!e || !e.sessionId) return { ok: false, error: 'This chat has no live session to hand off.' };
+  if (e.agent && e.agent !== 'claude') return { ok: false, error: 'Only Claude chats can be handed off to a loop.' };
+  await ensureClaudeTrusted(e.cwd);   // the terminal Claude asks to trust a folder the chat never had to
+  const sbUrl = storybookUrlFor(e.cwd) || '';
+  // Every value goes in single-quoted; the script travels base64 (safe through wsl.exe's
+  // re-parse) and is read from stdin — so each command inside gets </dev/null.
+  const script = `
+cwd=${shq(e.cwd)}; sid=${shq(e.sessionId)}; proj=${shq(project || '')}; sb=${shq(sbUrl)}
+command -v tmux >/dev/null 2>&1 || { echo "ERR notmux"; exit 0; }
+cd "$cwd" 2>/dev/null || { echo "ERR nocwd"; exit 0; }
+br=$(git branch --show-current 2>/dev/null </dev/null)
+[ -n "$proj" ] || proj=$(basename "$cwd")
+name=$(printf 'loop-%s-%s' "$proj" "\${br:-nobranch}" | tr -c 'A-Za-z0-9_-' '-' | cut -c1-80)
+pr=$(gh pr view --json number,state -q '"\\(.number) \\(.state)"' 2>/dev/null </dev/null || true)
+if tmux has-session -t "=$name" 2>/dev/null </dev/null; then echo "EXISTS $name $pr"; exit 0; fi
+sbx=; [ -n "$sb" ] && sbx="export STORYBOOK_URL=$(printf %q "$sb");"
+inner=$(printf 'export PATH="$HOME/.local/bin:$PATH"; %s exec claude --resume %q --fork-session --permission-mode auto -n %q' "$sbx" "$sid" "loop: \${br:-$proj}")
+tmux new-session -d -s "$name" -x 200 -y 50 -c "$cwd" bash -lc "$inner" </dev/null || { echo "ERR tmux"; exit 0; }
+tmux set-option -w -t "=$name:" remain-on-exit on >/dev/null 2>&1 </dev/null
+echo "STARTED $name $pr"
+`;
+  const b64 = Buffer.from(script).toString('base64');
+  const out = ((await wslExecFile(['bash', '-lc', `echo ${b64} | base64 -d | bash`], 20000)) || '').trim();
+  const line = out.split('\n').filter(l => /^(STARTED|EXISTS|ERR) /.test(l)).pop() || '';
+  const [tag, name, num, state] = line.split(/\s+/);
+  if (tag === 'ERR') {
+    const why = { notmux: 'tmux isn\'t installed — install it (WSL: sudo apt install tmux · macOS: brew install tmux) and try again.',
+                  nocwd: 'The chat\'s folder no longer exists.', tmux: 'tmux couldn\'t start the session.' }[name];
+    return { ok: false, error: why || 'Hand-off failed.' };
+  }
+  if (!name) return { ok: false, error: 'Hand-off failed — no response from the shell.' };
+  return { ok: true, name, existed: tag === 'EXISTS', pr: num ? { number: +num, state: state || '' } : null };
+});
+
 ipcMain.on(IPC.ACP_PROMPT, async (_, { id, text } = {}) => {
   const s = acpSessions.get(id);
   if (!s) return;
