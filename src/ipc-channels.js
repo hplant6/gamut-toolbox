@@ -242,6 +242,10 @@ const IPC = Object.freeze({
   VOICE_SYNTH: 'voice-synth',                       // invoke { text, sid, speed } → { file } | { error }
   VOICE_RELEASE: 'voice-release',                   // a WAV finished playing → main deletes it
   VOICE_STATUS: 'voice-status',                     // main → renderer: model download / engine state
+  VOICE_TRANSCRIBE: 'voice-transcribe',             // invoke { samples: Float32 ArrayBuffer, sampleRate } → { text } | { error }
+  VOICE_SUMMARIZE: 'voice-summarize',               // invoke { kind: speak|announce, reply, steps, backend, apiKey } → { text, via }
+  VOICE_WARM: 'voice-warm',                         // voice mode opening: load the ears + the local summary model
+  VOICE_MIC_ACCESS: 'voice-mic-access',             // invoke → true when the OS lets us use the microphone (macOS asks)
   SHOW_PANELS_MENU: 'show-panels-menu',             // ⋯ in the app bar → native menu of right-panel views (Changes, Figma, …)
   PANELS_MENU_ACTION: 'panels-menu-action',         // main → renderer: the item picked in the ⋯ menu
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)

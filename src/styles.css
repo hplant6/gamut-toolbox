@@ -900,6 +900,8 @@ html, body {
 #voice-modal .voice-actions { margin-top: 14px; }
 #voice-modal #voice-download { margin-top: 6px; }
 #voice-modal .upd-status { text-align: center; }
+#voice-modal .ua-box { max-height: 92vh; overflow-y: auto; }
+#voice-modal .ua-field .vt-switch { flex-shrink: 0; }
 
 /* auto-handoff countdown toast */
 .ua-countdown { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 3000; display: flex; align-items: center; gap: 14px; background: var(--spec-structural); border: 1px solid var(--accent); border-radius: 10px; padding: 12px 16px; box-shadow: 0 10px 34px rgba(0,0,0,0.55); }
@@ -4062,6 +4064,91 @@ html, body {
   transition: background 0.12s, color 0.12s, opacity 0.12s;
 }
 #btn-save-prompt.empty { opacity: 0.35; cursor: default; }   /* nothing to save yet */
+
+/* ── Voice mode (src/voice/voice-mode.js) ─────────────────────────────
+   The footer button left of the bookmark swaps the text input for the voice panel: the
+   Companion app's strand visualizer with a see-through talk ring over it, the state under
+   it, and the voice / mic / stop / done controls. White, not orange (Henry's call in the
+   Companion app); amber while it asks, red on a problem. */
+#btn-voice-mode {
+  display: flex; flex-shrink: 0;
+  width: auto; height: auto; aspect-ratio: 1;
+  background: var(--spec-dropdown-bg); border: none; border-radius: 0;
+  color: var(--spec-text-dim); cursor: pointer;
+  align-items: center; justify-content: center;
+  transition: background 0.12s, color 0.12s;
+}
+#btn-voice-mode:hover { color: var(--spec-text); }
+#btn-voice-mode.active { color: var(--spec-text); background: var(--spec-structural); }
+#ui-input-area.voice-on { max-height: none; }
+#ui-input-area.voice-on #ui-toolbar,
+#ui-input-area.voice-on #ui-editor-wrap,
+#ui-input-area.voice-on #composer-chips,
+#ui-input-area.voice-on #save-prompt-tag,
+#ui-input-area.voice-on #btn-save-prompt,
+#ui-input-area.voice-on #btn-ui-send { display: none !important; }
+#ui-input-area.voice-on .ui-hint { visibility: hidden; }
+#voice-panel { display: none; }
+#ui-input-area.voice-on #voice-panel:not([hidden]) {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 10px 14px 12px;
+  --vp-color: var(--spec-text);
+}
+#voice-panel[data-phase="asking"] { --vp-color: var(--warning); }
+#voice-panel[data-phase="failed"] { --vp-color: var(--danger); }
+#voice-panel[data-phase="starting"], #voice-panel[data-phase="transcribing"] { --vp-color: var(--spec-text-dim); }
+.vp-stage { position: relative; width: calc(100% + 28px); margin: 0 -14px; height: 120px; display: flex; align-items: center; justify-content: center; }
+.vp-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.vp-ring {
+  position: relative; z-index: 1;
+  width: 84px; min-width: 84px; height: 84px; padding: 0; border-radius: 50%;
+  background: color-mix(in srgb, var(--spec-header-bg) 18%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--vp-color) 55%, transparent);
+  box-shadow: inset 0 0 0 5px transparent, inset 0 0 0 6px rgba(255,255,255,0.08);
+  color: var(--vp-color); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: transform 0.08s;
+}
+.vp-ring:active:not(:disabled) { transform: scale(0.96); }
+.vp-ring:disabled { cursor: default; }
+.vp-ring-pulse {
+  position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  border: 2px solid var(--vp-color);
+  opacity: calc(0.18 + 0.3 * var(--vp-level, 0));
+  transform: scale(calc(1.08 + 0.32 * var(--vp-level, 0)));
+}
+.vp-ring-icon { display: flex; filter: drop-shadow(0 0 10px color-mix(in srgb, var(--vp-color) 70%, transparent)); }
+.vp-ring-icon svg { width: 24px; height: 24px; }
+.vp-loader { display: flex; align-items: center; gap: 3px; height: 24px; }
+.vp-loader i { width: 3px; border-radius: 2px; background: currentColor; animation: vp-bars 0.9s ease-in-out infinite; }
+.vp-loader i:nth-child(1) { animation-delay: -0.3s; } .vp-loader i:nth-child(2) { animation-delay: -0.15s; } .vp-loader i:nth-child(4) { animation-delay: -0.45s; }
+@keyframes vp-bars { 0%, 100% { height: 6px; } 50% { height: 20px; } }
+.vp-label {
+  font-family: var(--font-title); font-weight: 600; font-size: 11px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--vp-color); text-align: center;
+}
+.vp-heard {
+  max-width: 100%; padding: 8px 12px; border-radius: 12px;
+  border: 1px dashed var(--spec-structural);
+  font-family: var(--font-mono); font-size: 12px; color: var(--spec-text);
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+}
+.vp-controls { display: flex; align-items: center; gap: 8px; width: 100%; justify-content: center; }
+.vp-heard[hidden], .vp-btn[hidden] { display: none !important; }   /* their display rules would beat [hidden] */
+.vp-controls .ct-select { flex: 0 1 190px; }
+.vp-voice { max-width: 190px; }
+.vp-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: 30px; min-width: 30px; height: 30px; padding: 0;
+  background: var(--spec-dropdown-bg); border: none; border-radius: var(--radius-md);
+  color: var(--spec-text-dim); cursor: pointer;
+}
+.vp-btn:hover { color: var(--spec-text); }
+.vp-btn.on { color: var(--danger); }
+.vp-btn-text {
+  width: auto; padding: 0 12px;
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+}
 #btn-save-prompt:hover { color: var(--spec-text); background: var(--spec-structural); }
 #btn-save-prompt.saved { color: var(--spec-text); }
 

@@ -7,6 +7,8 @@
 // • Bounded: past MAX_QUEUED the oldest non-urgent item is dropped — a burst of finished
 //   chats shouldn't leave you listening for a minute.
 // • An identical line already waiting (same key + text) isn't queued twice.
+// • Each item may carry onDone(played: boolean) — called once, whether it was said, skipped,
+//   dropped or failed (voice mode waits on it before listening again).
 
 const MAX_QUEUED = 6;
 
@@ -18,6 +20,7 @@ function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}
   let gen = 0;               // bumps on clear() — late synth results from before are dropped
 
   const speaking = () => !!current;
+  const done = (item, played) => { if (item && item.onDone && !item.doneCalled) { item.doneCalled = true; try { item.onDone(played); } catch (_) {} } };
   const notify = () => { try { onState({ speaking: speaking(), queued: queue.length }); } catch (_) {} };
 
   function prefetch(item) {
@@ -33,23 +36,25 @@ function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}
     notify();
     prefetch(item);
     const file = await item.file;
-    if (myGen !== gen || !current || current.item !== item) { if (file) release(file); return; }
-    if (!file) { current = null; pump(); return; }
+    if (myGen !== gen || !current || current.item !== item) { if (file) release(file); done(item, false); return; }
+    if (!file) { current = null; done(item, false); pump(); return; }
     prefetch(queue[0]);   // get the next one ready while this one plays
     let handle;
-    try { handle = play(file, volume); } catch (err) { onError(err, item); release(file); current = null; pump(); return; }
+    try { handle = play(file, volume); } catch (err) { onError(err, item); release(file); current = null; done(item, false); pump(); return; }
     current.handle = handle;
     try { await handle.done; } catch (_) {}
     release(file);
+    done(item, true);
     if (current && current.item === item) current = null;
     pump();
   }
 
-  function say({ text, sid, speed = 1, urgent = false, key = '' } = {}) {
+  function say({ text, sid, speed = 1, urgent = false, key = '', onDone } = {}) {
     text = String(text || '').trim();
-    if (!text || muted) return false;
-    if (queue.some(q => q.key === key && q.text === text) || (current && current.item.key === key && current.item.text === text)) return false;
-    const item = { text, sid, speed, urgent: !!urgent, key };
+    const refuse = () => { if (onDone) try { onDone(false); } catch (_) {} return false; };
+    if (!text || muted) return refuse();
+    if (queue.some(q => q.key === key && q.text === text) || (current && current.item.key === key && current.item.text === text)) return refuse();
+    const item = { text, sid, speed, urgent: !!urgent, key, onDone };
     if (item.urgent) {
       const at = queue.findIndex(q => !q.urgent);
       queue.splice(at < 0 ? queue.length : at, 0, item);
@@ -58,7 +63,7 @@ function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}
     }
     while (queue.length > MAX_QUEUED) {
       const drop = queue.findIndex(q => !q.urgent);
-      queue.splice(drop < 0 ? 0 : drop, 1);
+      done(queue.splice(drop < 0 ? 0 : drop, 1)[0], false);
     }
     pump();
     return true;
@@ -70,10 +75,12 @@ function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}
 
   function clear() {
     gen++;
-    queue.length = 0;
+    const dropped = queue.splice(0);
     const c = current;
     current = null;
     if (c && c.handle) { try { c.handle.stop(); } catch (_) {} }
+    if (c) done(c.item, false);
+    dropped.forEach(it => done(it, false));
     notify();
   }
 

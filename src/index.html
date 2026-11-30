@@ -240,6 +240,24 @@
           <div id="ui-textarea" class="chip-editor is-empty" contenteditable="plaintext-only" role="textbox" aria-multiline="true" spellcheck="true" data-placeholder="Message Claude Code..."></div>
         </div>
         <div id="composer-chips"></div>
+        <!-- Voice mode (src/voice/voice-mode.js): replaces the text input while it's on -->
+        <div id="voice-panel" hidden>
+          <div class="vp-stage">
+            <canvas class="vp-wave" aria-hidden="true"></canvas>
+            <button class="vp-ring" type="button" aria-label="Send">
+              <span class="vp-ring-pulse"></span>
+              <span class="vp-ring-icon"></span>
+            </button>
+          </div>
+          <div class="vp-label">STARTING</div>
+          <div class="vp-heard" hidden></div>
+          <div class="vp-controls">
+            <select id="vp-voice" class="vp-voice" title="Voice for this project"></select>
+            <button id="vp-mute" class="vp-btn" type="button" title="Mute the microphone"></button>
+            <button id="vp-stop" class="vp-btn vp-btn-text" type="button" title="Stop the agent" hidden>Stop</button>
+            <button id="vp-end" class="vp-btn vp-btn-text" type="button" title="Back to typing">Done</button>
+          </div>
+        </div>
         <div id="ui-footer">
           <div id="mode-wrap" style="display:none">
             <button id="btn-mode" title="Claude Code permission mode — Shift+Tab to cycle">
@@ -250,6 +268,7 @@
           </div>
           <span class="ui-hint">Enter to Send &nbsp;·&nbsp; Ctrl + 1-9 Pick Option &nbsp;·&nbsp; / Commands</span>
           <span id="save-prompt-tag">saved</span>
+          <button id="btn-voice-mode" type="button" title="Voice mode — talk with this chat" aria-pressed="false"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 7.5v3M6 5v8M9 3v12M12 5.5v7M15 7.5v3"/></svg></button>
           <button id="btn-save-prompt" title="Save as prompt">
             <svg xmlns="http://www.w3.org/2000/svg" height="14" width="14" viewBox="0 0 18 18"><path d="M14.25,16.25l-5.25-3.5-5.25,3.5V3.75c0-1.105,.895-2,2-2h6.5c1.105,0,2,.895,2,2v12.5Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
           </button>
@@ -1659,6 +1678,23 @@
           <button id="voice-test" class="ua-perform" type="button">Test voice</button>
         </div>
         <p class="ua-status" id="voice-status"></p>
+      </div>
+
+      <div class="ua-panel">
+        <div class="ua-field ua-field-first"><span class="ua-flabel">Speak when a chat finishes</span><button id="voice-on-finished" class="vt-switch" role="switch" aria-checked="false" title="A one-line summary of what got done"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field"><span class="ua-flabel">Speak when a chat needs approval</span><button id="voice-on-approval" class="vt-switch" role="switch" aria-checked="false" title="Approvals jump the queue"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field"><span class="ua-flabel">Speak on errors and usage limits</span><button id="voice-on-error" class="vt-switch" role="switch" aria-checked="false" title=""><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field"><span class="ua-flabel">Start with the project name</span><button id="voice-say-project" class="vt-switch" role="switch" aria-checked="false" title="“mono: …” — and the chat name when a project has several"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field"><span class="ua-flabel">Quiet for the chat on screen</span><button id="voice-quiet-watching" class="vt-switch" role="switch" aria-checked="false" title="Skip updates from the chat you’re looking at while Gamut is focused (approvals still speak)"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field">
+          <label class="ua-flabel" for="voice-summaries">Summaries from</label>
+          <select id="voice-summaries" class="ua-select">
+            <option value="auto">Local model, then Haiku</option>
+            <option value="local">Local model only (Ollama)</option>
+            <option value="haiku">Claude Haiku (API key)</option>
+            <option value="plain">No model — first sentence</option>
+          </select>
+        </div>
       </div>
     </div>
   </div>

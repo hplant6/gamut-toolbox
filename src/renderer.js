@@ -2507,6 +2507,7 @@ function switchSession(id) {
   updateModePill();   // the mode pill reflects the active session
   refreshStatusFlags();   // Digger handoff is per-project — re-read for the new cwd
   saveOpenSessions();   // remember the active tab across launches
+  window.__voiceMode?.sessionChanged(s);
 }
 
 // A session belongs to the active project if it's tagged with it, is untagged
@@ -3298,7 +3299,44 @@ function enhanceSelect(sel) {
 document.querySelectorAll('select.modal-input').forEach(enhanceSelect);
 
 // Spoken updates (src/voice/). window.__voice.say() is the hook for turn summaries and alerts.
-window.__voice = require('./voice/voice').init({ wireModal, enhanceSelect, showToast });
+window.__voice = require('./voice/voice').init({
+  wireModal, enhanceSelect,
+  getApiKey: () => secureGet(LS.apiKey),
+  describe: voiceDescribe,
+});
+// Voice mode: the footer button left of the bookmark (src/voice/voice-mode.js).
+window.__voiceMode = require('./voice/voice-mode').init({
+  voice: window.__voice,
+  enhanceSelect,
+  getSession: () => sessions.get(activeId),
+  describe: voiceDescribe,
+  sendText: (text) => { uiTextarea.value = text; sendUiMessage(); },
+  interrupt: () => interruptActiveSession(),
+  answerPermission: (s, approve) => {
+    const card = s.permStackEl && s.permStackEl.querySelector('.acp-permission:not(.leaving)');
+    card?.querySelector(approve ? '.acp-perm-allow' : '.acp-perm-deny')?.click();
+  },
+});
+// Who a chat is, for spoken updates: its project, its name, whether it's the one on screen.
+function voiceDescribe(s) {
+  if (!s) return {};
+  let project = '', projects = [];
+  try { projects = JSON.parse(localStorage.getItem(LS.projects) || '[]'); } catch (_) {}
+  const p = projects.find(x => x.id === s.projectId);
+  if (p) project = p.name;
+  const chatsInProject = [...sessions.values()].filter(x => x.projectId === s.projectId && x.type === 'acp').length;
+  return { projectId: s.projectId || null, project, chat: s.name, chatsInProject, visible: s.id === activeId };
+}
+// A chat's turn ended: hand its record to voice mode (if it's the chat you're talking to)
+// or to the announcer (everything else).
+function voiceTurnEnded(s) {
+  const turn = s._turn || { texts: [], steps: [] };
+  s._turn = null;
+  const reply = turn.texts[turn.texts.length - 1] || '';
+  if (window.__voiceMode?.sessionId() === s.id) { window.__voiceMode.turnEnded(s, reply); return; }
+  if (!reply && !turn.steps.length) return;
+  window.__voice?.turnEnded(s, { reply, steps: turn.steps });
+}
 
 // Shared tool-panel footer: drag any .tp-resize handle to size its .tp-foot
 // textarea (up → taller). One wiring for every menu that uses the shared footer.
@@ -3688,12 +3726,13 @@ function acpSetStatus(s, state) {
   const labels = { ready: 'Ready', thinking: 'Working…', connecting: 'Connecting…', installing: 'Installing adapter…', error: 'Error', closed: 'Session ended' };
   s.status = state;
   if (prev !== state) sessionEvents.changed();
+  if (state === 'thinking' && prev !== 'thinking') s._turn = { texts: [], steps: [] };   // a new turn: start its record (voice)
   s.statusTextEl.textContent = labels[state] || state;
   if (s.statusEl) s.statusEl.classList.toggle('working', state === 'thinking');
   // Animate the bars in every busy state (working, connecting, installing).
   if (s.eq) { if (state === 'thinking' || state === 'connecting' || state === 'installing') s.eq.start(); else s.eq.stop(); }
   // Alerts: error (task-complete is covered by the per-message sound on finalize)
-  if (state === 'error' && prev !== 'error') { Notif.play('error'); flagSessionTab(s, 'error'); }
+  if (state === 'error' && prev !== 'error') { Notif.play('error'); flagSessionTab(s, 'error'); window.__voice?.errored(s); window.__voiceMode?.errored(s, 'The chat hit an error.'); }
   // Drive the Changes tab: a new turn re-enables auto-follow + pulses the tab; when the
   // turn ends, stop the pulse and do a final refresh so the diff reflects the end state.
   if (state === 'thinking' && prev !== 'thinking') { window.__diffSetWorking?.(true); window.__diffUnpin?.(); }
@@ -4102,6 +4141,7 @@ function acpFinalizeStream(s) {
     bubble.classList.remove('streaming');
     const text = (s.streamTextEl ? s.streamTextEl.textContent : '').trim();
     if (text) {
+      (s._turn = s._turn || { texts: [], steps: [] }).texts.push(text);   // the turn's replies (voice summaries)
       addReplyMeta(s, bubble, text);
       window.__cfScan?.(s, text);   // chat-first project: a posted localhost URL may be ready to show
       // Re-render when there's something to format: code fences, inline code, a bare
@@ -4445,6 +4485,7 @@ function acpAddToolCard(s, update) {
   s._turnHadOutput = true;   // a tool card is visible output
   acpFinalizeStream(s);
   const name = update.title || update.toolCallId || 'tool';
+  if (update.title) (s._turn = s._turn || { texts: [], steps: [] }).steps.push((update.kind ? update.kind + ': ' : '') + update.title);
   const { card, header, statusEl, bodyEl } = makeToolCard(name);
   if (update.toolCallId) card.dataset.toolKey = update.toolCallId;   // lets acpTrim drop the toolCards entry
   renderToolContent(bodyEl, update.content);
@@ -4460,6 +4501,7 @@ function acpUpdateToolCard(s, update) {
   if (update.status) {
     const done = ['completed', 'done'].includes(update.status);
     const err  = ['error', 'failed'].includes(update.status);
+    if (err && s._turn) s._turn.steps.push('failed: ' + (update.title || 'a step'));
     tc.statusEl.className = `acp-tool-status ${done ? 'done' : err ? 'error' : 'running'}`;
     tc.statusEl.textContent = done ? 'Done' : err ? 'Error' : 'Running';
   }
@@ -4638,6 +4680,7 @@ ipcRenderer.on(IPC.ACP_DONE, (_, { id, usage }) => {
   if (s?.type === 'acp') {
     clearTimeout(s._trailingTimer); s._trailingWork = false;   // real turn-end supersedes the trailing-work guard
     acpFinalizeStream(s); acpSetStatus(s, 'ready');
+    if (!s._replaying && !s._sentSlash) voiceTurnEnded(s);
     // A slash command that returned no chat text (e.g. /usage only refreshes the gauges)
     // would otherwise look like nothing happened — leave a small acknowledgement.
     if (s._sentSlash && !s._turnHadOutput) {
@@ -4648,7 +4691,7 @@ ipcRenderer.on(IPC.ACP_DONE, (_, { id, usage }) => {
       acpScrollEnd(s);
     }
     s._sentSlash = null;
-    if (s._pendingNotif) { if (!s._replaying) { Notif.play(s._pendingNotif); flagSessionTab(s, s._pendingNotif); } s._pendingNotif = null; }   // one chime per turn (silent while replaying resumed history)
+    if (s._pendingNotif) { if (!s._replaying) { Notif.play(s._pendingNotif); flagSessionTab(s, s._pendingNotif); if (s._pendingNotif === 'limit') window.__voice?.errored(s, { limit: true }); } s._pendingNotif = null; }   // one chime per turn (silent while replaying resumed history)
     // Total session tokens across turns (agents like Hermes report per-turn usage).
     const t = usage && typeof usage.totalTokens === 'number' ? usage.totalTokens
       : usage ? (usage.inputTokens || 0) + (usage.outputTokens || 0) : 0;
@@ -4703,6 +4746,7 @@ ipcRenderer.on(IPC.ACP_PERMISSION_REQUEST, (_, { id, reqId, kind, title, canAlwa
     ipcRenderer.send(IPC.ACP_PERMISSION_RESPONSE, { reqId, decision });
     card.remove();
     showTopPerm(s);   // reveal the next queued prompt (or clear _activePerm)
+    window.__voiceMode?.permissionSettled(s);   // voice mode stops waiting for a spoken yes/no
   };
   card.querySelector('.acp-perm-deny').addEventListener('click', () => decide('deny'));
   card.querySelector('.acp-perm-allow').addEventListener('click', () => decide('approve'));
@@ -4715,7 +4759,11 @@ ipcRenderer.on(IPC.ACP_PERMISSION_REQUEST, (_, { id, reqId, kind, title, canAlwa
   s.permStackEl.appendChild(card);
   showTopPerm(s);
   if (document.activeElement === uiTextarea) uiTextarea.blur();   // so 1/2/3 drive the prompt immediately
-  if (!s._replaying) { Notif.play('permission'); flagSessionTab(s, 'permission'); }   // distinct cue: the agent is paused waiting on you
+  if (!s._replaying) {
+    Notif.play('permission'); flagSessionTab(s, 'permission');   // distinct cue: the agent is paused waiting on you
+    if (window.__voiceMode?.sessionId() === s.id) window.__voiceMode.permission(s, `I need your approval to ${verb}${title ? ': ' + title : ''}.`);
+    else window.__voice?.permission(s, { verb, title });
+  }
 });
 
 // Project prompt — the agent has spotted work that doesn't belong to the current

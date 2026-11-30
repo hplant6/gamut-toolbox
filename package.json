@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.25.0",
+    "@anthropic-ai/sdk": "^1.14.0",
     "@jaames/iro": "^5.5.2",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
@@ -82,7 +83,7 @@
     "asarUnpack": [
       "node_modules/node-pty/**/*",
       "node_modules/sherpa-onnx-*/**/*",
-      "src/voice/kokoro-worker.cjs"
+      "src/voice/*.cjs"
     ],
     "win": {
       "files": [
@@ -130,7 +131,10 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Gamut Toolbox listens in voice mode so you can talk to your agent."
+      }
     },
     "linux": {
       "files": [

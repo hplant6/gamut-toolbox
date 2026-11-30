@@ -1,0 +1,168 @@
+// conversation — voice mode's loop, modelled on the Companion app's Conversation:
+//
+//   listening → (you stop talking) → transcribing → working → (turn ends) → speaking → listening
+//                                                        ↘ (approval needed) → asking → working
+//
+// Plain logic: the microphone, transcription, sending, speech and the agent are injected,
+// so it runs (and is tested) without audio or the DOM.
+//
+//   • Tap the ring: while listening it sends now; while speaking it skips.
+//   • While the agent works the mic is still listening, but only for "stop"/"cancel"
+//     (anything else is held and sent when the turn ends — like typing ahead).
+//   • An approval is read out and answered by voice: "yes/allow/go ahead" or "no/deny".
+//     Anything else is asked once more; the on-screen buttons keep working throughout.
+//   • The mic is never open while it speaks (no hearing itself).
+
+const YES = /^(yes|yeah|yep|yup|sure|ok(ay)?|allow( it)?|approve[d]?|go( ahead)?|do it|please do|sounds good)\b/i;
+const NO = /^(no|nope|nah|deny|don'?t|do not|stop|cancel|reject)\b/i;
+const STOP = /^(stop|cancel|halt|never ?mind|abort)\b[.!]*$/i;
+
+function createConversation(deps) {
+  const {
+    mic,                 // { listen({onStart}) → Promise<samples|null>, finishNow(), cancel(), setMuted(b) }
+    transcribe,          // async (samples) → text
+    send,                // (text) → void   (posts to the chat)
+    speak,               // async (text) → void   (resolves when done or skipped)
+    skipSpeech,          // () → void
+    spokenVersion,       // async (reply) → text
+    interrupt,           // () → void   (stop the agent)
+    answerPermission,    // (approve: boolean) → void
+    onPhase = () => {},  // ({ phase, heard, error })
+  } = deps;
+
+  let phase = 'off';
+  let heard = '';
+  let held = '';          // said while the agent was working; sent when it's done
+  let pendingAsk = null;  // { text } — an approval waiting on a spoken answer
+  let asked = 0;
+  let run = 0;            // bumps on stop(): late async results from before are dropped
+  let loopingRun = -1;    // only one listening loop per run (two would cancel each other's listen forever)
+
+  const set = (p, extra = {}) => { phase = p; onPhase({ phase, heard, ...extra }); };
+
+  async function listenOnce(myRun) {
+    const samples = await mic.listen({ onStart: () => { if (myRun === run) onPhase({ phase, heard, speaking: true }); } });
+    if (myRun !== run || !samples) return null;
+    const prev = phase;
+    if (prev === 'listening' || prev === 'asking') set('transcribing');
+    let text = '';
+    try { text = String(await transcribe(samples) || '').trim(); } catch (e) { if (myRun === run) set('failed', { error: String(e.message || e) }); return null; }
+    if (myRun !== run) return null;
+    if (phase === 'transcribing') set(prev);
+    return text;
+  }
+
+  // The listening loop for one turn of yours.
+  async function loop(myRun) {
+    if (loopingRun === myRun) return;
+    loopingRun = myRun;
+    try { await loopBody(myRun); } finally { if (loopingRun === myRun) loopingRun = -1; }
+  }
+  async function loopBody(myRun) {
+    while (myRun === run && phase !== 'off') {
+      if (phase === 'listening' || phase === 'asking') {
+        const text = await listenOnce(myRun);
+        if (myRun !== run) return;
+        if (!text) continue;
+        if (phase === 'asking' && pendingAsk) { onAnswer(text); continue; }
+        if (phase === 'listening') {
+          heard = text;
+          send(text);
+          heard = '';
+          set('working', { sent: text });
+        }
+      } else if (phase === 'working') {
+        // Listen for "stop" while it works; hold anything else for afterwards.
+        const text = await listenOnce(myRun);
+        if (myRun !== run) return;
+        if (!text || phase !== 'working') continue;
+        if (STOP.test(text)) { interrupt(); held = ''; continue; }
+        held = held ? held + ' ' + text : text;
+        onPhase({ phase, heard, held });
+      } else {
+        return;   // speaking / transcribing handled elsewhere; turnEnded() restarts the loop
+      }
+    }
+  }
+
+  function onAnswer(text) {
+    const p = pendingAsk;
+    if (!p) return;
+    if (YES.test(text)) { pendingAsk = null; answerPermission(true); set('working'); return; }
+    if (NO.test(text)) { pendingAsk = null; answerPermission(false); set('working'); return; }
+    if (++asked < 2) { sayThen('Sorry — yes or no?', 'asking'); }
+    else { onPhase({ phase, heard, note: 'Answer with the buttons, or say yes or no.' }); }
+  }
+
+  async function sayThen(text, next) {
+    const myRun = run;
+    mic.cancel();
+    set('speaking');
+    try { await speak(text); } catch (_) {}
+    if (myRun !== run) return;
+    set(next);
+    loop(myRun);
+  }
+
+  return {
+    start() {
+      run++;
+      heard = held = ''; pendingAsk = null;
+      set('listening');
+      loop(run);
+    },
+    stop() {
+      run++;
+      mic.cancel();
+      skipSpeech();
+      pendingAsk = null; heard = held = '';
+      set('off');
+    },
+    // The ring: send what you've said now / skip what it's saying.
+    tap() {
+      if (phase === 'listening' || phase === 'asking') mic.finishNow();
+      else if (phase === 'speaking') skipSpeech();
+    },
+    // The chat finished a turn: say the spoken version, then listen (or send what was held).
+    async turnEnded(reply) {
+      if (phase === 'off') return;
+      const myRun = run;
+      mic.cancel();
+      set('speaking');
+      let text = '';
+      try { text = await spokenVersion(reply); } catch (_) { text = ''; }
+      if (myRun !== run) return;
+      if (text) { try { await speak(text); } catch (_) {} }
+      if (myRun !== run) return;
+      if (held) { const h = held; held = ''; send(h); set('working', { sent: h }); loop(myRun); return; }
+      set('listening');
+      loop(myRun);
+    },
+    // The chat needs an approval: read it out and listen for yes/no.
+    permission(text) {
+      if (phase === 'off') return;
+      pendingAsk = { text }; asked = 0;
+      sayThen(text + ' Say yes or no.', 'asking');
+    },
+    // Answered on screen instead: stop waiting for a spoken answer.
+    permissionSettled() {
+      if (!pendingAsk) return;
+      pendingAsk = null;
+      if (phase === 'asking') { mic.cancel(); set('working'); loop(run); }
+    },
+    // Say something in between turns (a voice sample) — mic closed while it speaks.
+    aside(text) {
+      if (phase !== 'listening') return false;
+      sayThen(text, 'listening');
+      return true;
+    },
+    errored(message) {
+      if (phase === 'off') return;
+      sayThen(message || 'The chat hit an error.', 'listening');
+    },
+    setMuted(v) { mic.setMuted(v); onPhase({ phase, heard, muted: !!v }); },
+    phase: () => phase,
+  };
+}
+
+module.exports = { createConversation, YES, NO, STOP };

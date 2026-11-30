@@ -2115,10 +2115,25 @@ app.on('before-quit', stopAllStorybook);
 const tts = require('./src/voice/tts');
 tts.init({ statusListener: (s) => uiSend(IPC.VOICE_STATUS, s) });
 ipcMain.handle(IPC.VOICE_INFO, () => tts.info());
-ipcMain.handle(IPC.VOICE_PREPARE, async () => { try { await tts.prepare(); return { ok: true }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } });
+ipcMain.handle(IPC.VOICE_PREPARE, async (_, model) => { try { await tts.prepare(model === 'moonshine' ? 'moonshine' : 'kokoro'); return { ok: true }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } });
 ipcMain.handle(IPC.VOICE_SYNTH, async (_, req = {}) => { try { return { file: await tts.synth(req) }; } catch (e) { return { error: String((e && e.message) || e) }; } });
 ipcMain.on(IPC.VOICE_RELEASE, (_, file) => tts.release(file));
-app.on('before-quit', () => tts.shutdown());
+const asr = require('./src/voice/asr');
+const summarize = require('./src/voice/summarize');
+ipcMain.handle(IPC.VOICE_TRANSCRIBE, async (_, req = {}) => { try { return { text: await asr.transcribe(req) }; } catch (e) { return { error: String((e && e.message) || e) }; } });
+ipcMain.handle(IPC.VOICE_SUMMARIZE, async (_, req = {}) => {
+  const opts = { backend: req.backend || 'auto', apiKey: req.apiKey || '' };
+  try { return req.kind === 'announce' ? await summarize.announce({ reply: req.reply, steps: req.steps }, opts) : await summarize.speakable(req.reply, opts); }
+  catch (e) { return { text: summarize.plain(String(req.reply || '')).slice(0, 300), via: 'plain', error: String((e && e.message) || e) }; }
+});
+ipcMain.on(IPC.VOICE_WARM, (_, { ears } = {}) => { if (ears) asr.warm(); summarize.warm().catch(() => {}); });
+ipcMain.handle(IPC.VOICE_MIC_ACCESS, async () => {
+  if (process.platform !== 'darwin') return true;   // Windows/Linux: Chromium's own permission (granted by default)
+  const { systemPreferences } = require('electron');
+  if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
+  try { return await systemPreferences.askForMediaAccess('microphone'); } catch (_) { return false; }
+});
+app.on('before-quit', () => { tts.shutdown(); asr.shutdown(); });
 
 // ── Storybook agent-memory files ──────────────────────────────────
 // Write a clearly-delimited managed block into each model's memory file

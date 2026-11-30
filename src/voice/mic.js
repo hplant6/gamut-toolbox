@@ -1,0 +1,126 @@
+// mic — voice mode's ears on the page side: opens the microphone once, reports a live level
+// for the visualizer, and records one utterance at a time, deciding by loudness when you've
+// finished. Transcription happens in main (src/voice/asr.js).
+//
+// End of speech, tuned the way vaporTV's listening was (and kept as plain numbers here):
+//   • the first ~0.4 s of each listen measures the room (30th percentile of block loudness)
+//   • speech starts when a block is ROOM+10 dB (and above −52 dBFS)
+//   • it ends after END_SILENCE_MS below ROOM+6 dB, or MAX_MS in total
+//   • nothing said within NO_SPEECH_MS → resolves null (the caller just listens again)
+// Chromium's echo cancellation, noise suppression and auto gain are on.
+
+const RATE = 16000;
+const CALIBRATE_MS = 400;
+const START_DB = 10, KEEP_DB = 6, FLOOR_DBFS = -52;
+const END_SILENCE_MS = 1200;
+const MAX_MS = 45000;
+const NO_SPEECH_MS = 20000;
+const PRE_ROLL_MS = 300;   // keep a little audio from before speech was detected (first syllable)
+
+const dbfs = (block) => {
+  let sum = 0;
+  for (let i = 0; i < block.length; i++) sum += block[i] * block[i];
+  return 10 * Math.log10(sum / block.length + 1e-12);
+};
+
+function createMic({ onLevel = () => {} } = {}) {
+  let ctx = null, stream = null, node = null, source = null;
+  let listening = null;   // the current listen: { blocks, ... }
+  let muted = false;
+
+  async function open() {
+    if (ctx) return;
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    ctx = new AudioContext({ sampleRate: RATE });
+    await ctx.audioWorklet.addModule(new URL('./voice/mic-worklet.js', document.baseURI).href);
+    source = ctx.createMediaStreamSource(stream);
+    node = new AudioWorkletNode(ctx, 'gamut-mic-tap');
+    node.port.onmessage = (e) => onBlock(e.data);
+    source.connect(node);   // not connected onward: nothing is played back
+  }
+
+  function close() {
+    cancel();
+    try { source && source.disconnect(); } catch (_) {}
+    try { node && node.disconnect(); } catch (_) {}
+    try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    try { ctx && ctx.close(); } catch (_) {}
+    ctx = stream = node = source = null;
+    onLevel(0);
+  }
+
+  function onBlock(block) {
+    const db = dbfs(block);
+    // Visualizer level: −45…−15 dBFS → 0…1 with a square-root curve (the Companion app's mapping).
+    onLevel(muted || !listening ? 0 : Math.sqrt(Math.min(1, Math.max(0, (db + 45) / 30))));
+    const L = listening;
+    if (!L || muted) return;
+    const ms = (block.length / RATE) * 1000;
+    L.elapsed += ms;
+    L.blocks.push(block);
+    if (L.elapsed <= CALIBRATE_MS) { L.cal.push(db); return; }
+    if (L.room == null) {
+      const s = L.cal.slice().sort((a, b) => a - b);
+      L.room = s.length ? s[Math.floor(s.length * 0.3)] : -60;
+    }
+    if (!L.speaking) {
+      if (db > L.room + START_DB && db > FLOOR_DBFS) {
+        L.speaking = true;
+        L.silence = 0;
+        const keep = Math.ceil(PRE_ROLL_MS / ms) + 1;   // pre-roll: drop everything before it
+        L.blocks = L.blocks.slice(-keep);
+        L.onStart && L.onStart();
+      } else {
+        // not talking yet: keep only the pre-roll window
+        if (L.blocks.length > 20) L.blocks.splice(0, L.blocks.length - 20);
+        if (L.elapsed > NO_SPEECH_MS) finish(null);
+      }
+      return;
+    }
+    L.silence = db < L.room + KEEP_DB ? L.silence + ms : 0;
+    L.spoken += ms;
+    if (L.silence >= END_SILENCE_MS || L.spoken >= MAX_MS) finish(samples(L));
+  }
+
+  function samples(L) {
+    const n = L.blocks.reduce((a, b) => a + b.length, 0);
+    const out = new Float32Array(n);
+    let o = 0;
+    for (const b of L.blocks) { out.set(b, o); o += b.length; }
+    return out;
+  }
+
+  function finish(result) {
+    const L = listening;
+    if (!L) return;
+    listening = null;
+    onLevel(0);
+    L.resolve(result);
+  }
+
+  // Record one utterance. Resolves a Float32Array of 16 kHz samples, or null when nothing
+  // was said (or the listen was cancelled). onStart fires when speech is first detected.
+  async function listen({ onStart } = {}) {
+    await open();
+    if (ctx.state === 'suspended') await ctx.resume();
+    cancel();
+    return new Promise((resolve) => {
+      listening = { blocks: [], cal: [], room: null, elapsed: 0, spoken: 0, silence: 0, speaking: false, onStart, resolve };
+    });
+  }
+
+  // "Send now": stop listening and hand over what's been said so far (if anything).
+  function finishNow() {
+    const L = listening;
+    if (!L) return;
+    finish(L.speaking ? samples(L) : null);
+  }
+  function cancel() { finish(null); }
+  function setMuted(v) { muted = !!v; if (muted) onLevel(0); }
+
+  return { open, close, listen, finishNow, cancel, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
+}
+
+module.exports = { createMic, RATE };

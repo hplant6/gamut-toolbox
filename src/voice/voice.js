@@ -1,21 +1,33 @@
-// voice — renderer side of spoken updates: settings, the Voice panel, and playback.
+// voice — renderer side of spoken updates: settings, the Voice panel, playback, and the
+// announcer that turns chat events into spoken lines.
 //
-// Other code calls say(text, { voice, urgent, key }); this decides whether to speak (on/off,
-// engine ready), queues it (src/voice/speech-queue.js), has main synthesize it
-// (src/voice/tts.js) and plays the WAV. What gets said and when — turn summaries, approval
-// and error lines, per-project voices — is built on top of this.
+//   say(text, { voice, urgent, key })     queue a line (if spoken updates are on)
+//   speak(text, { voice }) → Promise      say it now and wait (voice mode)
+//   turnEnded / permission / errored      chat events → "mono: fixed the failing test…"
+//   voiceFor(projectId) / setProjectVoice  each project has its own voice
+//
+// Synthesis: main (src/voice/tts.js). Queue: src/voice/speech-queue.js. Summaries: main
+// (src/voice/summarize.js). Voice mode (talking back): src/voice/voice-mode.js.
 
 const { IPC } = require('../ipc-channels');
 const { ipcRenderer } = require('electron');
+const { pathToFileURL } = require('url');
 const { VOICES, DEFAULT_VOICE, voiceById } = require('./voices');
 const { createSpeechQueue } = require('./speech-queue');
 
 const LS_KEY = 'cathode-voice';
 const DEFAULTS = {
   enabled: false,
-  voice: DEFAULT_VOICE,   // default voice id (projects get their own later)
+  voice: DEFAULT_VOICE,        // fallback voice; projects get their own (projectVoices)
   volume: 0.9,
   speed: 1.05,
+  sayProject: true,            // start each update with the project name
+  onFinished: true,
+  onApproval: true,
+  onError: true,
+  quietWhenWatching: true,     // a chat you're looking at doesn't announce itself
+  summaries: 'auto',           // auto (local → haiku → plain) | local | haiku | plain
+  projectVoices: {},           // projectId → voice id
 };
 
 function loadSettings() {
@@ -23,29 +35,54 @@ function loadSettings() {
 }
 function saveSettings(s) { try { localStorage.setItem(LS_KEY, JSON.stringify(s)); } catch (_) {} }
 
-const { pathToFileURL } = require('url');
 const fileUrl = (p) => pathToFileURL(String(p)).href;
 
-// Plays one WAV; resolves `done` when it ends, errors, or is stopped.
+// Playback through Web Audio, so voice mode's visualizer gets the real speaking level.
+let actx = null;
+let speakLevel = 0;
 function playFile(file, volume) {
   const audio = new Audio(fileUrl(file));
-  audio.volume = volume;
-  let finish;
-  const done = new Promise(r => { finish = r; });
+  let finish, raf = 0, src = null, analyser = null, gain = null;
+  const done = new Promise(r => { finish = () => { cancelAnimationFrame(raf); speakLevel = 0; try { src && src.disconnect(); } catch (_) {} r(); }; });
+  try {
+    actx = actx || new AudioContext();
+    if (actx.state === 'suspended') actx.resume();
+    src = actx.createMediaElementSource(audio);
+    analyser = actx.createAnalyser(); analyser.fftSize = 512;
+    gain = actx.createGain(); gain.gain.value = volume;
+    src.connect(analyser); analyser.connect(gain); gain.connect(actx.destination);
+    const buf = new Float32Array(analyser.fftSize);
+    const meter = () => {
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const db = 10 * Math.log10(sum / buf.length + 1e-12);
+      speakLevel = Math.sqrt(Math.min(1, Math.max(0, (db + 45) / 30)));
+      raf = requestAnimationFrame(meter);
+    };
+    raf = requestAnimationFrame(meter);
+  } catch (_) { audio.volume = volume; }   // no Web Audio → plain element playback
   audio.addEventListener('ended', () => finish());
   audio.addEventListener('error', () => finish());
-  audio.play().catch(() => finish());
+  try { const p = audio.play(); if (p && p.catch) p.catch(() => finish()); } catch (_) { finish(); }
   return {
     done,
     stop: () => { try { audio.pause(); } catch (_) {} finish(); },
-    setVolume: (v) => { audio.volume = v; },
+    setVolume: (v) => { if (gain) gain.gain.value = v; else audio.volume = v; },
   };
 }
 
-function init({ wireModal, enhanceSelect, showToast } = {}) {
+// A project's default voice when none was picked: spread projects across the set, stable per id.
+function hashVoice(id) {
+  let h = 0;
+  for (let i = 0; i < String(id).length; i++) h = (h * 31 + String(id).charCodeAt(i)) | 0;
+  return VOICES[Math.abs(h) % VOICES.length].id;
+}
+
+function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () => ({}) } = {}) {
   let settings = loadSettings();
   let engine = { state: 'unknown', engine: true };
   const stateListeners = new Set();
+  let voiceModeSession = null;   // the chat voice mode is talking to (it speaks for that one)
 
   const queue = createSpeechQueue({
     synth: async (item) => {
@@ -60,14 +97,74 @@ function init({ wireModal, enhanceSelect, showToast } = {}) {
   });
   queue.setVolume(settings.volume);
 
-  // Speak, if spoken updates are on. Returns false when it won't.
-  function say(text, { voice, urgent = false, key = '', force = false } = {}) {
-    if (!force && !settings.enabled) return false;
-    const v = voiceById(voice || settings.voice);
-    return queue.say({ text, sid: v.sid, speed: settings.speed, urgent, key });
+  function voiceFor(projectId) {
+    if (!projectId) return voiceById(settings.voice);
+    return voiceById(settings.projectVoices[projectId] || hashVoice(projectId));
+  }
+  function setProjectVoice(projectId, voiceId) {
+    if (!projectId) { settings.voice = voiceId; saveSettings(settings); return; }
+    settings.projectVoices = { ...settings.projectVoices, [projectId]: voiceId };
+    saveSettings(settings);
   }
 
-  // ── Voice panel ───────────────────────────────────────────────────
+  // Queue a line, if spoken updates are on (force: the Test button / voice mode).
+  function say(text, { voice, projectId, urgent = false, key = '', force = false, onDone } = {}) {
+    if (!force && !settings.enabled) { if (onDone) onDone(false); return false; }
+    const v = voice ? voiceById(voice) : voiceFor(projectId);
+    return queue.say({ text, sid: v.sid, speed: settings.speed, urgent, key, onDone });
+  }
+  // Say it now and resolve when it's been said (or skipped). Voice mode.
+  function speak(text, { projectId, urgent = true } = {}) {
+    return new Promise(resolve => say(text, { projectId, urgent, force: true, key: 'voice-mode', onDone: resolve }));
+  }
+
+  // ── announcer: chat events → spoken lines ────────────────────────
+  // describe(session) → { projectId, project, chat, chatsInProject, visible }
+  function opener(d) {
+    if (!settings.sayProject || !d.project) return '';
+    return d.chatsInProject > 1 && d.chat ? `${d.project}, ${d.chat}: ` : `${d.project}: `;
+  }
+  function quiet(s, d) {
+    if (!settings.enabled) return true;
+    if (voiceModeSession != null && s && s.id === voiceModeSession) return true;   // voice mode speaks for it
+    if (settings.quietWhenWatching && d.visible && document.hasFocus() && !document.hidden) return true;
+    return false;
+  }
+  async function turnEnded(s, { reply = '', steps = [] } = {}) {
+    if (!settings.onFinished) return;
+    const d = describe(s) || {};
+    if (quiet(s, d)) return;
+    let text = '';
+    try {
+      const r = await ipcRenderer.invoke(IPC.VOICE_SUMMARIZE, { kind: 'announce', reply, steps, backend: settings.summaries, apiKey: apiKeyFor() });
+      text = (r && r.text) || '';
+    } catch (_) {}
+    if (!text) return;
+    if (quiet(s, describe(s) || {})) return;   // you may have switched to it meanwhile
+    say(opener(d) + text, { projectId: d.projectId, key: 'turn:' + (s && s.id) });
+  }
+  function permission(s, { verb = '', title = '' } = {}) {
+    if (!settings.onApproval) return;
+    const d = describe(s) || {};
+    if (quiet(s, { ...d, visible: false })) return;   // approvals speak even for the chat on screen — they block it
+    const what = title ? `${verb}: ${title}` : verb;
+    say(`${d.project || 'A chat'} needs your approval to ${what}.`, { projectId: d.projectId, urgent: true, key: 'perm:' + (s && s.id) });
+  }
+  function errored(s, { limit = false } = {}) {
+    if (!settings.onError) return;
+    const d = describe(s) || {};
+    if (quiet(s, d)) return;
+    say(`${d.project || 'A chat'} ${limit ? 'reached the usage limit' : 'hit an error'}.`, { projectId: d.projectId, key: 'err:' + (s && s.id) });
+  }
+  function apiKeyFor() {
+    if (settings.summaries !== 'auto' && settings.summaries !== 'haiku') return '';
+    try { const k = String(getApiKey() || ''); return k.startsWith('sk-ant-') ? k : ''; } catch (_) { return ''; }
+  }
+  function warm(ears) {
+    ipcRenderer.send(IPC.VOICE_WARM, { ears: !!ears });
+  }
+
+  // ── Voice panel (settings) ────────────────────────────────────────
   const modal = document.getElementById('voice-modal');
   const $ = (id) => document.getElementById(id);
   let modalCtl = null;
@@ -77,50 +174,55 @@ function init({ wireModal, enhanceSelect, showToast } = {}) {
     statusEl.textContent = text || '';
     if (state) statusEl.dataset.state = state; else delete statusEl.dataset.state;
   }
-
   function paintSlider(el) {
     const pct = ((+el.value - +el.min) / ((+el.max - +el.min) || 1)) * 100;
     el.style.setProperty('--_pct', pct + '%');
   }
-
+  const LABEL = { kokoro: 'the voice (about 330 MB, once)', moonshine: 'speech recognition (about 250 MB, once)' };
   function paintEngine() {
     const desc = $('voice-engine-desc'), dl = $('voice-download'), bar = $('voice-download-bar'), dst = $('voice-download-status');
     if (!desc) return;
-    dl.hidden = engine.state !== 'downloading';
+    const downloading = engine.state === 'downloading' || engine.downloadingModel;
+    dl.hidden = !downloading;
     if (!engine.engine) {
       desc.textContent = 'The voice engine is missing from this install — run npm install (from Windows) and restart.';
-    } else if (engine.state === 'ready') {
-      desc.textContent = settings.enabled ? 'On — chats will speak when they finish or need you.' : 'Off.';
-    } else if (engine.state === 'downloading') {
-      desc.textContent = 'Downloading the voice (about 330 MB, once)…';
+    } else if (downloading) {
+      desc.textContent = 'Downloading ' + (LABEL[engine.downloadingModel || 'kokoro']) + '…';
       bar.style.width = (engine.progress || 0) + '%';
       dst.textContent = engine.unpacking ? 'Unpacking…' : (engine.progress || 0) + '%';
     } else if (engine.state === 'error') {
-      desc.textContent = 'The voice download failed: ' + (engine.error || 'unknown error') + '. Turn it on again to retry.';
+      desc.textContent = 'The download failed: ' + (engine.error || 'unknown error') + '. Turn it on again to retry.';
+    } else if (engine.state === 'ready') {
+      desc.textContent = settings.enabled ? 'On — chats speak when they finish, need you, or fail.' : 'Off.';
     } else {
-      desc.textContent = 'Turning this on downloads the voice (about 330 MB, once).';
+      desc.textContent = 'Turning this on downloads ' + LABEL.kokoro + '.';
     }
   }
-  function paintToggle() {
-    const t = $('voice-enabled');
-    if (!t) return;
-    t.classList.toggle('on', !!settings.enabled);
-    t.setAttribute('aria-checked', settings.enabled ? 'true' : 'false');
+  function paintSwitch(id, on) {
+    const t = $(id); if (!t) return;
+    t.classList.toggle('on', !!on);
+    t.setAttribute('aria-checked', on ? 'true' : 'false');
   }
-
   async function refreshEngine() {
-    try { engine = await ipcRenderer.invoke(IPC.VOICE_INFO); } catch (_) {}
+    try { engine = { ...engine, ...(await ipcRenderer.invoke(IPC.VOICE_INFO)), downloadingModel: engine.downloadingModel }; } catch (_) {}
     paintEngine();
   }
   ipcRenderer.on(IPC.VOICE_STATUS, (_, st) => {
-    engine = { ...engine, ...st };
+    if (st.state === 'downloading') engine = { ...engine, downloadingModel: st.model, progress: st.progress, unpacking: st.unpacking };
+    else engine = { ...engine, downloadingModel: null, progress: 0, unpacking: false };
+    if (st.state === 'error') engine = { ...engine, state: 'error', error: st.error };
+    if (st.state === 'ready' && (st.model || 'kokoro') === 'kokoro') engine = { ...engine, state: 'ready' };
     paintEngine();
-    if (st.state === 'ready' && settings.enabled && modal && modal.classList.contains('open')) setStatus('Voice ready.');
+    downloadListeners.forEach(fn => { try { fn(st); } catch (_) {} });
   });
+  const downloadListeners = new Set();
 
-  async function ensureModel() {
-    if (engine.state === 'ready') return true;
-    const r = await ipcRenderer.invoke(IPC.VOICE_PREPARE);
+  // Make sure a model is here (download with progress); resolves true when ready.
+  async function ensureModel(model = 'kokoro') {
+    const info = await ipcRenderer.invoke(IPC.VOICE_INFO).catch(() => null);
+    if (info && !info.engine) return false;
+    if (info && (model === 'kokoro' ? info.state : info.asr) === 'ready') return true;
+    const r = await ipcRenderer.invoke(IPC.VOICE_PREPARE, model).catch(e => ({ ok: false, error: String(e) }));
     await refreshEngine();
     if (!r || !r.ok) { setStatus((r && r.error) || 'Download failed', 'error'); return false; }
     return true;
@@ -135,10 +237,14 @@ function init({ wireModal, enhanceSelect, showToast } = {}) {
     sel.innerHTML = VOICES.map(v => `<option value="${v.id}">${v.name} — ${v.desc}</option>`).join('');
     sel.value = settings.voice;
     if (enhanceSelect) { enhanceSelect(sel); sel.closest('.ct-select')?.classList.add('ua-ct'); }
-    sel.addEventListener('change', () => {
-      settings.voice = sel.value; saveSettings(settings);
-      sample();
-    });
+    sel.addEventListener('change', () => { settings.voice = sel.value; saveSettings(settings); sample(); });
+
+    const sum = $('voice-summaries');
+    if (sum) {
+      sum.value = settings.summaries;
+      if (enhanceSelect) { enhanceSelect(sum); sum.closest('.ct-select')?.classList.add('ua-ct'); }
+      sum.addEventListener('change', () => { settings.summaries = sum.value; saveSettings(settings); });
+    }
 
     const vol = $('voice-volume'), spd = $('voice-speed');
     vol.value = Math.round(settings.volume * 100); paintSlider(vol);
@@ -146,48 +252,68 @@ function init({ wireModal, enhanceSelect, showToast } = {}) {
     vol.addEventListener('input', () => { paintSlider(vol); settings.volume = +vol.value / 100; queue.setVolume(settings.volume); saveSettings(settings); });
     spd.addEventListener('input', () => { paintSlider(spd); settings.speed = +spd.value / 100; saveSettings(settings); });
 
+    // Small on/off switches: which events speak, wording, quiet rule.
+    [['voice-say-project', 'sayProject'], ['voice-on-finished', 'onFinished'], ['voice-on-approval', 'onApproval'], ['voice-on-error', 'onError'], ['voice-quiet-watching', 'quietWhenWatching']]
+      .forEach(([id, key]) => {
+        const el = $(id); if (!el) return;
+        el.addEventListener('click', () => { settings[key] = !settings[key]; saveSettings(settings); paintSwitch(id, settings[key]); });
+      });
+
     $('voice-enabled').addEventListener('click', async () => {
       settings.enabled = !settings.enabled; saveSettings(settings);
-      paintToggle(); paintEngine();
+      paintSwitch('voice-enabled', settings.enabled); paintEngine();
       if (!settings.enabled) { queue.clear(); setStatus(''); return; }
       setStatus('');
-      if (await ensureModel()) sample();
+      if (await ensureModel('kokoro')) { warm(false); sample(); }
     });
 
     $('voice-test').addEventListener('click', async () => {
       setStatus('');
       if (!engine.engine) { setStatus('The voice engine is missing from this install.', 'error'); return; }
-      if (engine.state !== 'ready') { setStatus('Getting the voice ready…'); if (!(await ensureModel())) return; setStatus(''); }
+      if (engine.state !== 'ready') { setStatus('Getting the voice ready…'); if (!(await ensureModel('kokoro'))) return; setStatus(''); }
       sample();
     });
   }
 
-  function sample() {
-    const v = voiceById(settings.voice);
+  function sample(voiceId) {
+    const v = voiceById(voiceId || settings.voice);
     queue.clear();
-    say(`Hi, I'm ${v.name}. Your chat in mono finished: the failing test is fixed and everything passes.`, { force: true, key: 'sample' });
+    say(`Hi, I'm ${v.name}. mono: fixed the failing chat test, and all 412 pass.`, { voice: v.id, force: true, key: 'sample' });
   }
 
   function openSettings() {
     if (!modalCtl) return;
     settings = loadSettings();
-    paintToggle();
+    paintSwitch('voice-enabled', settings.enabled);
+    paintSwitch('voice-say-project', settings.sayProject);
+    paintSwitch('voice-on-finished', settings.onFinished);
+    paintSwitch('voice-on-approval', settings.onApproval);
+    paintSwitch('voice-on-error', settings.onError);
+    paintSwitch('voice-quiet-watching', settings.quietWhenWatching);
     setStatus('');
     refreshEngine();
     modalCtl.open();
   }
 
   refreshEngine();
+  if (settings.enabled) setTimeout(() => warm(false), 4000);   // load the summary model once the app has settled
 
   return {
-    say,
+    say, speak, sample,
     skip: () => queue.skip(),
     stop: () => queue.clear(),
     openSettings,
     settings: () => ({ ...settings }),
+    voiceFor, setProjectVoice,
+    turnEnded, permission, errored,
+    ensureModel, warm, apiKeyFor,
+    summarize: (reply) => ipcRenderer.invoke(IPC.VOICE_SUMMARIZE, { kind: 'speak', reply, backend: settings.summaries, apiKey: apiKeyFor() }),
+    setVoiceModeSession: (id) => { voiceModeSession = id; },
+    speakingLevel: () => speakLevel,
+    onDownload: (fn) => { downloadListeners.add(fn); return () => downloadListeners.delete(fn); },
     onState: (fn) => { stateListeners.add(fn); return () => stateListeners.delete(fn); },
     speaking: () => queue.speaking(),
   };
 }
 
-module.exports = { init, fileUrl };
+module.exports = { init, fileUrl, hashVoice };
