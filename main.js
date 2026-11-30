@@ -150,6 +150,7 @@ function pushHistory(url) {
 let mainWindow;
 let browserView;
 let browserLoadFailed = false;   // suppress the 'done' indicator when a load failed
+let browserDrawerInset = 0;      // px the console drawer takes from the bottom of the right panel (0 = closed / tab layout)
 let browserSuggestOffset = 0;    // px to push the browser view down while the address-bar suggestions dropdown is open (so it isn't hidden behind the native view)
 let figmaView      = null;
 let storybookView  = null;
@@ -321,6 +322,7 @@ function attachShortcutHandler(wc, { tabOnly = false } = {}) {
     if (ctrl && !input.alt) {
       let action = null;
       if (!input.shift && input.code === 'KeyT') action = { type: 'new-chat' };                       // new chat, current project
+      else if (!input.shift && input.code === 'Backquote') action = { type: 'console-toggle' };       // console drawer
       else if (input.shift && input.code === 'KeyM') action = { type: 'mission-control' };
       else if (input.key === 'Tab') action = { type: 'project-cycle', dir: input.shift ? -1 : 1 };
       else if (!input.shift && /^Digit[1-9]$/.test(input.code || '')) action = { type: 'project-goto', n: +input.code.slice(5) };
@@ -1832,6 +1834,15 @@ ipcMain.handle(IPC.LOCALHOST_SERVERS, async () => {
   return { servers: [...found.entries()].map(([port, name]) => ({ port, name })).sort((a, b) => a.port - b.port) };
 });
 
+// The console drawer (src/console-drawer.js) takes the bottom of the right panel: shrink
+// the browser view by that much. The renderer measures it from the drawer's top edge.
+ipcMain.on(IPC.BROWSER_DRAWER_SPACE, (_, { height } = {}) => {
+  const h = Math.max(0, Math.min(4000, Math.round(height || 0)));
+  if (h === browserDrawerInset) return;
+  browserDrawerInset = h;
+  repositionBrowserView();
+});
+
 // The suggestions dropdown pushes the native browser view down so it isn't hidden behind it.
 ipcMain.on(IPC.BROWSER_SUGGEST_SPACE, (_, { height } = {}) => {
   const h = Math.max(0, Math.min(600, Math.round(height || 0)));
@@ -2524,7 +2535,10 @@ function repositionBrowserView(overrideFraction) {
   // above the native browser view; 0 when the dropdown is closed.
   const suggestPush = deviceEmulation ? 0 : browserSuggestOffset;
   const panelY = topOffset + suggestPush;   // flush with the browser chrome — no top gap
-  const panelW = (availW - rightX) - PAD, panelH = (winH - topOffset - suggestPush) - PAD;
+  // The drawer's inset is measured to the window bottom, which already includes PAD →
+  // with it open the view ends where the drawer begins (the drawer keeps its own 8px gap).
+  const bottom = browserDrawerInset > 0 ? browserDrawerInset : PAD;
+  const panelW = (availW - rightX) - PAD, panelH = Math.max(80, (winH - topOffset - suggestPush) - bottom);
 
   if (deviceEmulation) {
     // Device emulation: viewport centered horizontally, top-anchored (like
@@ -5296,6 +5310,20 @@ ipcMain.on(IPC.SHOW_TABS_CONTEXT_MENU, (_, pos) => {
   ]);
   const p = pos || {};   // a missing pos → popup at the default (cursor) position
   menu.popup({ window: mainWindow, x: p.x, y: p.y });
+});
+
+// ⋯ panels menu (app bar, right). Native for the same reason as the project menus below.
+ipcMain.on(IPC.SHOW_PANELS_MENU, (_, { x, y, items, consoleDrawer } = {}) => {
+  const send = (a) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.PANELS_MENU_ACTION, a); };
+  const list = Array.isArray(items) ? items.slice(0, 30) : [];
+  const template = list.map(it => ({ label: menuLabel(it.label), type: 'checkbox', checked: !!it.checked, click: () => send({ type: 'panel', id: String(it.id) }) }));
+  if (consoleDrawer) {
+    template.push({ type: 'separator' });
+    template.push({ label: 'Console drawer', type: 'checkbox', checked: !!consoleDrawer.open, accelerator: 'CmdOrCtrl+`', registerAccelerator: false, click: () => send({ type: 'console' }) });
+  }
+  template.push({ type: 'separator' });
+  template.push({ label: 'Edit Tabs…', click: () => send({ type: 'edit-tabs' }) });
+  Menu.buildFromTemplate(template).popup({ window: mainWindow, x: Math.round(x || 0), y: Math.round(y || 0) });
 });
 
 // Project tabs (src/project-tabs.js). Native menus, not HTML: the add-tab button can sit

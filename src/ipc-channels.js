@@ -103,6 +103,7 @@ const IPC = Object.freeze({
   BROWSER_LOADING: 'browser-loading',   // 'loading' | 'done' | 'error' for the address-bar indicator
   BROWSER_HISTORY: 'browser-history',         // visited-URL history for address-bar suggestions
   LOCALHOST_SERVERS: 'localhost-servers',     // running localhost dev servers (for address-bar autocomplete)
+  BROWSER_DRAWER_SPACE: 'browser-drawer-space',     // console drawer open → shrink the browser view from the bottom by this many px
   BROWSER_SUGGEST_SPACE: 'browser-suggest-space',   // nudge the browser view down so the suggestions dropdown isn't hidden
   MANIFEST_READ:  'manifest-read',    // read <dir>/.cathode/manifest.json (project source of truth)
   MANIFEST_WRITE: 'manifest-write',   // write-through a project into its folder manifest
@@ -236,6 +237,8 @@ const IPC = Object.freeze({
   SHOW_SB_BAR_MENU: 'show-sb-bar-menu',
   SHOW_SETTINGS_MENU: 'show-settings-menu',
   SHOW_TABS_CONTEXT_MENU: 'show-tabs-context-menu',
+  SHOW_PANELS_MENU: 'show-panels-menu',             // ⋯ in the app bar → native menu of right-panel views (Changes, Figma, …)
+  PANELS_MENU_ACTION: 'panels-menu-action',         // main → renderer: the item picked in the ⋯ menu
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)
   SHOW_PROJECT_TAB_MENU: 'show-project-tab-menu',   // right-click a project tab → native menu (close / close others)
   PROJECT_TAB_ACTION: 'project-tab-action',         // main → renderer: the item picked in either menu

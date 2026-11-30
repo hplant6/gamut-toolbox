@@ -6377,6 +6377,57 @@ const rightSb           = document.getElementById('right-storybook');
 const browserPlaceholder = document.getElementById('browser-placeholder');
 const codePanel         = document.getElementById('code-panel');
 const consolePanel      = document.getElementById('console-panel');
+// Console drawer under the Browser (src/console-drawer.js). Layout 'tab' keeps the old
+// full-panel Console tab; 'drawer' hides that tab and docks the console under the page.
+const consoleDrawer = require('./console-drawer').init({
+  panel: consolePanel,
+  button: document.getElementById('btn-console'),
+  rightPanel: document.getElementById('right-panel'),
+  isBrowserActive: () => projectTabActive(),
+  onOpen: () => window.__onConsoleTabActive?.(),
+  onLayoutChange: (kind) => {
+    const consoleTab = () => {
+      let t = tabsConfig.find(x => x.type === 'console');
+      if (!t) {   // removed via Edit Tabs → bring it back next to Browser for tab layout
+        t = defaultTabFor('console');
+        const at = tabsConfig.findIndex(x => x.type === 'project');
+        tabsConfig.splice(at + 1, 0, t);
+        try { localStorage.setItem(LS.tabs, JSON.stringify(tabsConfig)); } catch (_) {}
+      }
+      return t;
+    };
+    const browserTab = () => tabsConfig.find(x => x.type === 'project');
+    if (kind === 'tab' || kind === 'drawer') renderViewTabs();
+    const target = (kind === 'tab' || kind === 'show-tab') ? consoleTab() : browserTab();
+    if (target) activateViewTab(target.id);
+    syncConsoleLayoutButton();
+  },
+});
+function syncConsoleLayoutButton() {
+  const b = document.getElementById('console-layout');
+  if (!b || !consoleDrawer) return;
+  const drawer = consoleDrawer.layout() === 'drawer';
+  b.textContent = drawer ? 'Open as tab' : 'Dock under page';
+  b.title = drawer ? 'Show the console as its own full-height tab' : 'Show the console as a drawer under the page';
+  consolePanel?.classList.toggle('layout-tab', !drawer);
+}
+document.getElementById('console-layout')?.addEventListener('click', () => {
+  consoleDrawer?.setLayout(consoleDrawer.layout() === 'drawer' ? 'tab' : 'drawer');
+});
+document.getElementById('console-drawer-close')?.addEventListener('click', () => consoleDrawer?.setOpen(false));
+syncConsoleLayoutButton();
+// One-time pointer for people upgrading: where the Console and the other tabs went.
+setTimeout(() => {
+  try {
+    if (localStorage.getItem('cathode-panels-moved-hint') || !consoleDrawer || consoleDrawer.layout() !== 'drawer') return;
+    localStorage.setItem('cathode-panels-moved-hint', '1');
+  } catch (_) { return; }
+  showToast('Console now opens under the page: the console button in the address bar, or Ctrl+`. Other panels are in ⋯ at the top right.', { duration: 10000 });
+}, 2500);
+// View tabs shown in the app bar: in drawer layout the Console lives under the page, not in a tab.
+function visibleViewTabs() {
+  return tabsConfig.filter(t => !(t.type === 'console' && consoleDrawer && consoleDrawer.layout() === 'drawer'));
+}
 const diffPanel         = document.getElementById('diff-panel');
 
 const viewTabThumb = document.getElementById('view-tab-thumb');
@@ -6566,9 +6617,15 @@ function setProjectToolsVisible(visible, animate) {
 }
 
 function activateViewTab(tabId, silent = false) {
-  activeViewTabId = tabId;
-  const tab = tabsConfig.find(t => t.id === tabId);
+  let tab = tabsConfig.find(t => t.id === tabId);
   if (!tab) return;
+  // Drawer layout: there's no Console tab — asking for it means "the page, with the console open".
+  if (tab.type === 'console' && consoleDrawer && consoleDrawer.layout() === 'drawer') {
+    const b = tabsConfig.find(t => t.type === 'project');
+    if (b) { consoleDrawer.setOpen(true); tab = b; tabId = b.id; }
+  }
+  activeViewTabId = tabId;
+  renderViewTabs();   // the chip follows the active panel
   document.querySelectorAll('.view-tab').forEach(b => b.classList.toggle('active', b.dataset.view === tabId));
   updateViewTabThumb();
   // collapsed-strip right-panel label follows the active tab (was hardcoded "BROWSER")
@@ -6585,6 +6642,7 @@ function activateViewTab(tabId, silent = false) {
   browserPlaceholder.style.display = isProject   ? '' : 'none';
   if (codePanel) codePanel.style.display = isCode ? 'flex' : 'none';
   if (consolePanel) consolePanel.style.display = isConsole ? 'flex' : 'none';
+  consoleDrawer?.sync();   // drawer layout: shows the console under the page while Browser is active
   if (diffPanel) diffPanel.style.display = isDiff ? 'flex' : 'none';
   setProjectToolsVisible(isProject || isStorybook, !silent);   // pick tools also apply to the Storybook preview
   // The Code Viewer, Console and Changes tabs have no live web page, so none of
@@ -6638,18 +6696,54 @@ function alignTabIconGaps() {
   });
 }
 
+// App-bar right cluster. The Browser is home and has no tab of its own; Loops is pinned as
+// an icon; any other panel you open (Changes, Figma, Storybook…) shows as a labelled tab
+// with ✕ back to the Browser while it's up; everything else lives in the ⋯ menu.
+const PINNED_VIEW_TYPES = new Set(['loops']);
+const MORE_ICON = '<svg viewBox="0 0 18 18" width="16" height="16" fill="currentColor"><circle cx="3.75" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14.25" cy="9" r="1.4"/></svg>';
+const CHIP_CLOSE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>';
+function menuViewTabs() {   // what the ⋯ menu lists
+  return visibleViewTabs().filter(t => t.type !== 'project' && !PINNED_VIEW_TYPES.has(t.type));
+}
+function showBrowserView() {
+  const b = tabsConfig.find(t => t.type === 'project');
+  if (b) activateViewTab(b.id);
+}
 function renderViewTabs() {
   const container = document.getElementById('right-panel-tabs');
   container.querySelectorAll('.view-tab').forEach(b => b.remove());
-  tabsConfig.forEach(tab => {
+  visibleViewTabs().forEach(tab => {
+    const pinned = PINNED_VIEW_TYPES.has(tab.type);
+    const chip = !pinned && tab.type !== 'project' && tab.id === activeViewTabId;
+    if (!pinned && !chip) return;
     const btn = document.createElement('button');
-    btn.className = 'view-tab' + (tab.id === activeViewTabId ? ' active' : '');
+    btn.className = 'view-tab' + (tab.id === activeViewTabId ? ' active' : '') + (chip ? ' vt-chip' : '');
     btn.dataset.view = tab.id;
-    btn.title = tab.label;   // icon-only in the app bar — the label lives in the tooltip
-    btn.innerHTML = `<span class="vt-blob"></span>${getTabIconHtml(tab)}<span class="view-tab-label">${escHtml(tab.label)}</span>`;
-    btn.addEventListener('click', () => activateViewTab(tab.id));
+    btn.title = chip ? tab.label + ' — ✕ returns to the Browser' : tab.label;
+    btn.innerHTML = `<span class="vt-blob"></span>${getTabIconHtml(tab)}<span class="view-tab-label">${escHtml(tab.label)}</span>`
+      + (chip ? `<span class="vt-chip-close" role="button" aria-label="Back to the Browser">${CHIP_CLOSE}</span>` : '');
+    btn.addEventListener('click', (e) => {
+      if (e.target.closest('.vt-chip-close')) { showBrowserView(); return; }
+      // Pinned icon: a second click goes back to the Browser.
+      if (pinned && tab.id === activeViewTabId) { showBrowserView(); return; }
+      activateViewTab(tab.id);
+    });
     container.appendChild(btn);
   });
+  const more = document.createElement('button');
+  more.className = 'view-tab vt-more';
+  more.id = 'vt-more';
+  more.title = 'More panels';
+  more.innerHTML = `<span class="vt-blob"></span>${MORE_ICON}`;
+  more.addEventListener('click', () => {
+    const r = more.getBoundingClientRect();
+    ipcRenderer.send(IPC.SHOW_PANELS_MENU, {
+      x: r.left, y: r.bottom,
+      items: menuViewTabs().map(t => ({ id: t.id, label: t.label, checked: t.id === activeViewTabId })),
+      consoleDrawer: consoleDrawer && consoleDrawer.layout() === 'drawer' ? { open: consoleDrawer.isOpen() } : null,
+    });
+  });
+  container.appendChild(more);
   requestAnimationFrame(() => { alignTabIconGaps(); equalizeTabWidths(); updateViewTabThumb(); window.__diffRefreshTabDeco?.(); window.__sbRefreshTabDeco?.(); });
 }
 
@@ -6703,6 +6797,14 @@ window.addEventListener('resize', scheduleDodge);
 ['left-panel', 'toolbar'].forEach(id => { const el = document.getElementById(id); if (el) new ResizeObserver(scheduleDodge).observe(el); });
 setInterval(scheduleDodge, 400);                              // catch-all for content-driven layout shifts
 scheduleDodge();
+
+ipcRenderer.on(IPC.PANELS_MENU_ACTION, (_, a = {}) => {
+  if (a.type === 'panel' && a.id) {
+    if (a.id === activeViewTabId) showBrowserView();   // ticked item → toggle back to the page
+    else activateViewTab(a.id);
+  } else if (a.type === 'console') consoleDrawer?.toggle();
+  else if (a.type === 'edit-tabs') openEditTabsModal?.();
+});
 
 document.getElementById('right-panel-tabs')?.addEventListener('contextmenu', e => {
   e.preventDefault();
@@ -10976,6 +11078,13 @@ ipcRenderer.on(IPC.UPDATE_AVAILABLE, (_, info) => {
   }
   function updateCount() {
     countEl.textContent = entries.length + (errCount ? ' · ' + errCount + ' err' : '');
+    updateBadge();
+  }
+  let badgeShown = -1;
+  function updateBadge() {   // address-bar Console button — kept current even while the console is closed
+    if (errCount === badgeShown) return;
+    badgeShown = errCount;
+    consoleDrawer?.setCount(errCount);
   }
   function render() {
     listEl.innerHTML = entries.filter(matches).map(rowHtml).join('');
@@ -10987,6 +11096,7 @@ ipcRenderer.on(IPC.UPDATE_AVAILABLE, (_, info) => {
     entries.push(e);
     if (isErr(e)) errCount++;
     if (entries.length > MAX) { const rm = entries.shift(); if (isErr(rm)) errCount--; }
+    updateBadge();
     if (consolePanel && consolePanel.style.display !== 'none') {
       if (matches(e)) {
         const atBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 40;
@@ -11265,7 +11375,8 @@ ipcRenderer.on(IPC.UPDATE_AVAILABLE, (_, info) => {
   function diffTabBtn() {
     const t = tabsConfig.find(x => x.type === 'diff'); if (!t) return null;
     const id = (window.CSS && CSS.escape) ? CSS.escape(t.id) : t.id;
-    return document.querySelector('.view-tab[data-view="' + id + '"]');
+    // Changes lives in the ⋯ menu unless it's the open panel — then ⋯ carries its badge.
+    return document.querySelector('.view-tab[data-view="' + id + '"]') || document.getElementById('vt-more');
   }
   function applyBadge() {
     const btn = diffTabBtn(); if (!btn) return;
@@ -11419,14 +11530,17 @@ document.addEventListener('keydown', e => {
 const TOOL_BTN = Object.fromEntries(PAGE_TOOLS.map(t => [t.key, t.id]));
 ipcRenderer.on(IPC.SHORTCUT_ACTION, (_, action) => {
   if (action.type === 'tab-switch') {
-    const idx = tabsConfig.findIndex(t => t.id === activeViewTabId);
-    if (idx !== -1) activateViewTab(tabsConfig[(idx + action.dir + tabsConfig.length) % tabsConfig.length].id);
+    const vis = visibleViewTabs();
+    const idx = vis.findIndex(t => t.id === activeViewTabId);
+    if (idx !== -1) activateViewTab(vis[(idx + action.dir + vis.length) % vis.length].id);
   } else if (action.type === 'tool') {
     document.getElementById(TOOL_BTN[action.key])?.click();
   } else if (action.type === 'panel-toggle') {
     btnPanelToggle.click();
   } else if (action.type === 'export') {
     runExportShortcut();
+  } else if (action.type === 'console-toggle') {
+    consoleDrawer?.toggle();
   } else if (action.type === 'new-chat') {
     createSession();   // default agent, current project
   } else if (action.type === 'mission-control') {

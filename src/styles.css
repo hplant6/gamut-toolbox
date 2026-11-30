@@ -4372,6 +4372,17 @@ html, body {
 #right-panel-tabs.compact .view-tab { padding: 8px 11px 0; gap: 0; }
 #right-panel-tabs.compact .view-tab-label { display: none; }
 #right-panel-tabs.compact .vt-badge { position: absolute; top: 9px; right: 2px; min-width: 14px; height: 14px; padding: 0 4px; font-size: 9px; }
+/* The open non-Browser panel shows as a labelled tab with ✕ back to the Browser. */
+#right-panel-tabs.compact .view-tab.vt-chip { gap: 8px; padding: 8px 8px 0 14px; }
+#right-panel-tabs.compact .view-tab.vt-chip .view-tab-label { display: inline; }
+.vt-chip-close {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 4px; opacity: 0.6;
+  transition: opacity 0.1s, background 0.1s;
+}
+.vt-chip-close:hover { opacity: 1; background: var(--btn-hover); }
+/* ⋯ (.vt-more) carries the Changes badge + pulse while Changes has no tab showing — the
+   generic .view-tab.diff-working rule above already animates it. */
 #view-tab-thumb { display: none; }            /* active styling replaces the sliding thumb */
 .view-tab {
   position: relative; z-index: 1;
@@ -4538,6 +4549,27 @@ html, body {
   transition: background 0.12s, color 0.12s;
 }
 #btn-reload:hover { color: var(--spec-text); }
+/* Console toggle (address bar) — same square seat as Reload; error count badge. */
+#btn-console {
+  position: relative; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; min-width: 34px; height: 34px; padding: 0;
+  background: var(--spec-dropdown-bg); border: none; border-radius: 3px;
+  color: var(--spec-text-dim); cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+#btn-console:hover, #btn-console.active { color: var(--spec-text); }
+#btn-console.active { background: var(--spec-structural); }
+#btn-console.has-errors { color: var(--danger); }
+#btn-console .console-badge {
+  position: absolute; top: 2px; right: 1px;
+  min-width: 14px; height: 14px; padding: 0 4px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: 700 9px var(--font-mono); line-height: 1;
+  color: var(--spec-black); background: var(--danger);
+  pointer-events: none;
+}
+#btn-console .console-badge[hidden] { display: none; }
 
 /* Device-emulation dropdown — styled like the Model/Figma dropdowns. Export shares the look. */
 #btn-device, #btn-export {
@@ -5816,6 +5848,40 @@ select.tabs-add-select-field { display: none; }
   transition: background 0.12s, color 0.12s;
 }
 #console-clear:hover { background: var(--spec-toolbar-bg); color: var(--spec-text); }   /* shade 5 */
+
+/* ── Console drawer (src/console-drawer.js) ──────────────────────── */
+/* Layout switch: same quiet text button as Clear. */
+#console-layout {
+  width: auto; min-width: 0; height: 24px; padding: 0 12px;
+  background: transparent; border: 1px solid transparent; border-radius: var(--radius-md);
+  color: var(--spec-text-dim);
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+#console-layout:hover { background: var(--spec-toolbar-bg); color: var(--spec-text); }
+#console-drawer-close {
+  display: none; align-items: center; justify-content: center;
+  width: 24px; min-width: 24px; height: 24px; padding: 0;
+  background: transparent; border: none; border-radius: var(--radius-md);
+  color: var(--spec-text-dim); cursor: pointer;
+}
+#console-drawer-close:hover { background: var(--spec-toolbar-bg); color: var(--spec-text); }
+#console-panel.as-drawer #console-drawer-close { display: inline-flex; }
+/* Resize grip: lives in the 8px gap above the drawer (HTML — the page view ends at the gap). */
+.console-grip { display: none; }
+#console-panel.as-drawer .console-grip {
+  display: block; position: absolute; z-index: 3;
+  left: 22px; right: 22px; top: -9px; height: 10px;
+  cursor: ns-resize;
+}
+#console-panel.as-drawer .console-grip::after {
+  content: ''; position: absolute; left: 50%; top: 3px; width: 36px; height: 3px; margin-left: -18px;
+  border-radius: 2px; background: var(--spec-text-faint); opacity: 0; transition: opacity 0.12s;
+}
+#console-panel.as-drawer .console-grip:hover::after,
+:root.console-resizing #console-panel .console-grip::after { opacity: 0.9; }
+:root.console-resizing, :root.console-resizing * { cursor: ns-resize !important; user-select: none !important; }
 #console-list {
   flex: 1; min-height: 0; overflow-y: auto;
   font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
