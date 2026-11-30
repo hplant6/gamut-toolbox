@@ -152,7 +152,6 @@ let browserView;
 let browserLoadFailed = false;   // suppress the 'done' indicator when a load failed
 let browserDrawerInset = 0;      // px the console drawer takes from the bottom of the right panel (0 = closed / tab layout)
 let browserSuggestOffset = 0;    // px to push the browser view down while the address-bar suggestions dropdown is open (so it isn't hidden behind the native view)
-let figmaView      = null;
 let storybookView  = null;
 let devToolsView   = null;  // WebContentsView hosting the embedded DevTools frontend
 let devToolsOpening = false; // guard against double-open
@@ -877,7 +876,6 @@ function repositionRightPanelView() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const offscreen = OFFSCREEN_BOUNDS;
   if (modalOpen || singlePane === 'chat') {   // chat fills the main area → hide every right-panel view
-    if (figmaView)    figmaView.setBounds(offscreen);
     if (storybookView) storybookView.setBounds(offscreen);
     for (const view of customViews.values()) view.setBounds(offscreen);
     return;
@@ -888,7 +886,6 @@ function repositionRightPanelView() {
   const rightX = singlePane === 'browser' ? (STRIP_W + 1) : (Math.round(availW * splitFraction) + DIVIDER_GUTTER);
   const PAD = 8;   // rounded-container inset (top/right/bottom; left flush) — matches the browser view
   const onBounds = { x: rightX, y: TOOLBAR_HEIGHT + PAD, width: (availW - rightX) - PAD, height: (winH - TOOLBAR_HEIGHT) - PAD * 2 };
-  if (figmaView)     figmaView.setBounds(rightPanelMode === 'figma'         ? onBounds : offscreen);
   // Storybook reserves a top strip for the instance bar (#sb-bar) when a Storybook is active.
   const sbY = TOOLBAR_HEIGHT + (activeSbId ? SB_BAR_HEIGHT : 0);
   const sbBounds = { x: rightX, y: sbY, width: (availW - rightX) - PAD, height: (winH - sbY) - PAD };   /* top connects to the sb-bar; 8px right/bottom */
@@ -929,8 +926,7 @@ async function getDevToolsURL() {
     || u.startsWith('devtools://')
     || u.startsWith('file://')
     || u.startsWith('http://127.0.0.1')
-    || u.startsWith('chrome-extension://')
-    || u.includes('figma.com');
+    || u.startsWith('chrome-extension://');
 
   const target = isBlank
     ? targets.find(t => t.type === 'page' && !exclude(t.url))
@@ -1043,11 +1039,6 @@ async function openDevToolsPanel(inspectX, inspectY) {
   } finally {
     devToolsOpening = false;
   }
-}
-
-function createFigmaView() {
-  figmaView = createPanelView('https://www.figma.com');
-  repositionRightPanelView();
 }
 
 function createStorybookView(url) {
@@ -2473,7 +2464,6 @@ ipcMain.on(IPC.MODAL_OVERLAY, (_, { open } = {}) => {
 ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
   if (typeof mode !== 'string') return;   // don't poison rightPanelMode with a bad payload
   rightPanelMode = mode;
-  if (mode === 'figma' && !figmaView) createFigmaView();
   if (mode.startsWith('url:')) {
     const url = mode.slice(4);
     const view = ensureCustomView(url);
@@ -2510,6 +2500,32 @@ function loopdeckUp() {
     req.on('error', () => resolve(false)); req.on('timeout', () => { req.destroy(); resolve(false); });
   });
 }
+// The Loops pill's badge: how many loops are running and how many need Henry. Reads the
+// same /api/state the Loops page shows (the hub's view of every machine when it's up).
+// { start: true } also brings the local server up if it isn't answering.
+function loopdeckState() {
+  return new Promise(resolve => {
+    const req = require('http').get('http://127.0.0.1:4777/api/state', { timeout: 2000 }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { if (body.length < 4e6) body += c; });
+      res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(body) : null); } catch (_) { resolve(null); } });
+    });
+    req.on('error', () => resolve(null)); req.on('timeout', () => { req.destroy(); resolve(null); });
+  });
+}
+ipcMain.handle(IPC.LOOPS_SUMMARY, async (_e, { start } = {}) => {
+  const st = await loopdeckState();
+  if (!st) { if (start) ensureLoopdeck().catch(() => {}); return { up: false, total: 0, you: 0 }; }
+  const loops = Array.isArray(st.loops) ? st.loops : [];
+  const live = loops.filter(l => !(l.phase && (l.phase.key === 'merged' || l.phase.key === 'closed')));
+  return {
+    up: true,
+    total: live.length,
+    you: loops.filter(l => l.phase && l.phase.you).length,
+    first: (loops.find(l => l.phase && l.phase.you) || {}).phase?.label || '',
+  };
+});
 function ensureLoopdeck() {
   if (_loopdeckStarting) return _loopdeckStarting;
   _loopdeckStarting = (async () => {
@@ -4487,21 +4503,7 @@ ipcMain.handle(IPC.PICK_IMAGE_FILE, async () => {
   return (filePaths && filePaths[0]) || null;
 });
 
-// ── Code tab: project file browsing (read-only) ───────────────────
-// currentProjectDir comes back from the folder dialog as a Windows path
-// (UNC \\wsl.localhost\... for WSL folders, C:\... for Windows), so Node fs
-// reads it directly — no WSL round-trip needed.
-const CODE_HEAVY_DIRS = new Set(['node_modules', '.next', 'dist', 'build', '.cache', '__pycache__', '.venv', 'venv', '.svn', '.hg']);   // .git is dropped earlier by the explicit name filter
-const CODE_MAX_BYTES  = 2 * 1024 * 1024;
-
-function codeSafeJoin(rel) {
-  if (!currentProjectDir) return null;
-  const root = path.resolve(currentProjectDir);
-  const target = path.resolve(root, rel || '');
-  if (target !== root && !target.startsWith(root + path.sep)) return null; // traversal guard
-  return target;
-}
-
+// ── Project folder (Storybook panel / pickers) ──────────────────────
 ipcMain.handle(IPC.GET_PROJECT_DIR, () => currentProjectDir || '');
 ipcMain.handle(IPC.CHECK_PROJECT_FILE, (_, { name } = {}) => {
   try { return { exists: !!name && fs.existsSync(path.join(sessionCwd(), path.basename(name))) }; }
@@ -4515,39 +4517,7 @@ ipcMain.handle(IPC.PICK_PROJECT_DIR, async () => {
   return dir;
 });
 
-// All async (fs.promises): the project dir is usually a \\wsl.localhost UNC
-// path where each sync FS call blocks the main thread for a network
-// round-trip — code-poll alone fired several of those every 1.2 s.
-ipcMain.handle(IPC.CODE_LIST, async (_, { rel } = {}) => {
-  try {
-    const dir = codeSafeJoin(rel);
-    if (!dir) return { entries: [], error: currentProjectDir ? 'Invalid path' : 'No project folder' };
-    const items = await fsp.readdir(dir, { withFileTypes: true });
-    const entries = items
-      .filter(d => d.name !== '.git')
-      .map(d => {
-        const isDir = d.isDirectory();
-        return { name: d.name, type: isDir ? 'dir' : 'file', ignored: isDir && CODE_HEAVY_DIRS.has(d.name) };
-      })
-      .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
-    return { entries };
-  } catch (e) { return { entries: [], error: String(e.message || e) }; }
-});
-
-ipcMain.handle(IPC.CODE_READ, async (_, { rel } = {}) => {
-  try {
-    const file = codeSafeJoin(rel);
-    if (!file) return { error: currentProjectDir ? 'Invalid path' : 'No project folder' };
-    const st = await fsp.stat(file);
-    if (!st.isFile()) return { error: 'Not a file' };
-    if (st.size > CODE_MAX_BYTES) return { tooLarge: true };
-    const buf = await fsp.readFile(file);
-    if (buf.subarray(0, 8192).includes(0)) return { binary: true };  // crude NUL sniff
-    return { content: buf.toString('utf8'), mtimeMs: st.mtimeMs };
-  } catch (e) { return { error: String(e.message || e) }; }
-});
-
-// ── Changes / Diff tab: git working-tree diff ─────────────────────
+// ── git helpers ───────────────────────────────────────────────────
 // Run git where the project actually lives: WSL git for \\wsl.localhost\…
 // UNC paths, Windows git (git -C) for C:\… paths.
 function gitBase(dir = sessionCwd()) { return platform.gitBase(dir); }
@@ -4555,7 +4525,7 @@ function gitExec(args, { maxBuffer = 8 << 20, timeout = 15000, dir } = {}) {
   const { bin, prefix } = gitBase(dir);
   return new Promise((resolve) => {
     // `timeout` guards against a hung git (credential prompt, slow \\wsl UNC,
-    // slow wsl.exe spin-up) so diff calls can never hang the Changes tab.
+    // slow wsl.exe spin-up) so a git call can never hang its caller.
     execFile(bin, [...prefix, ...args],
       { windowsHide: true, maxBuffer, encoding: 'utf8', timeout, killSignal: 'SIGKILL' },
       (err, stdout, stderr) => {
@@ -4563,118 +4533,6 @@ function gitExec(args, { maxBuffer = 8 << 20, timeout = 15000, dir } = {}) {
       });
   });
 }
-function looksBinary(s) { return s.indexOf('\u0000') !== -1; }
-
-// The repo root containing `dir`, in host form ('' when not a repo). git prints
-// C:/x for Windows paths and a distro-internal /path for \\wsl.localhost ones.
-async function gitTopLevel(dir) {
-  const r = await gitExec(['rev-parse', '--show-toplevel'], { dir });
-  if (r.failed) return { top: '', enoent: r.code === 'ENOENT' };
-  const t = r.stdout.trim();
-  const unc = /^(\\\\wsl(?:\.localhost|\$)\\[^\\]+)\\/i.exec(dir);
-  if (unc && t.startsWith('/')) return { top: unc[1] + t.replace(/\//g, '\\') };
-  return { top: path.normalize(t) };
-}
-async function repoStatus(top) {
-  const br = await gitExec(['rev-parse', '--abbrev-ref', 'HEAD'], { dir: top });
-  const branch = br.failed ? '' : br.stdout.trim();
-  const st = await gitExec(['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'], { dir: top });
-  if (st.failed) return null;
-
-  const stats = {};
-  const num = await gitExec(['diff', 'HEAD', '--numstat'], { dir: top });
-  if (!num.failed) num.stdout.split('\n').forEach(l => {
-    const m = l.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
-    if (!m) return;
-    // Renames emit "old => new" (or "dir/{old => new}/f") — key by the NEW path
-    // like the status loop does, or renamed files always miss their counts.
-    let p = m[3];
-    const r = p.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
-    if (r) p = (r[1] + r[3] + r[4]).replace(/\/\//g, '/');
-    else if (p.includes(' => ')) p = p.split(' => ').pop();
-    stats[p] = { added: m[1] === '-' ? null : +m[1], deleted: m[2] === '-' ? null : +m[2] };
-  });
-
-  const files = [];
-  st.stdout.split('\n').forEach(line => {
-    if (!line.trim()) return;
-    const xy = line.slice(0, 2);
-    let p = line.slice(3);
-    let status;
-    if (xy === '??' || xy.includes('A')) status = 'added';
-    else if (xy.includes('D')) status = 'deleted';
-    else if (xy.includes('R')) { status = 'renamed'; const a = p.split(' -> '); p = a[a.length - 1]; }
-    else status = 'modified';
-    const s = stats[p] || {};
-    files.push({ path: p, status, added: s.added ?? null, deleted: s.deleted ?? null });
-  });
-  return { branch, files };
-}
-
-// The renderer passes the active project's folders (rootDir + linked folders), so
-// the tab follows the project rather than whatever last set currentProjectDir
-// (the Storybook panel repoints it). Each folder resolves to its repo; a project
-// spanning several repos lists them all, rel prefixed with the repo name.
-let _diffRepos = new Set();   // repo roots from the last status — DIFF_FILE only reads inside these
-ipcMain.handle(IPC.DIFF_STATUS, async (_, { dirs } = {}) => {
-  const want = (Array.isArray(dirs) && dirs.length ? dirs : [currentProjectDir])
-    .filter(d => d && typeof d === 'string' && fs.existsSync(d));
-  if (!want.length) return { ok: false, reason: 'no-folder' };
-  const tops = []; let enoent = false;
-  for (const d of want) {
-    const { top, enoent: e } = await gitTopLevel(d);
-    if (e) enoent = true;
-    if (top && !tops.some(t => t.toLowerCase() === top.toLowerCase())) tops.push(top);
-  }
-  if (!tops.length) return { ok: false, reason: enoent ? 'no-git' : 'not-git' };
-  const multi = tops.length > 1;
-  const files = [], branches = [];
-  for (const top of tops) {
-    const r = await repoStatus(top);
-    if (!r) continue;
-    const name = path.basename(top);
-    if (r.branch) branches.push(multi ? `${name}: ${r.branch}` : r.branch);
-    for (const f of r.files) files.push({ ...f, repo: top, rel: multi ? `${name}/${f.path}` : f.path });
-  }
-  _diffRepos = new Set(tops);
-  files.sort((a, b) => a.rel.localeCompare(b.rel));
-  return { ok: true, branch: branches.join(' · '), files };
-});
-
-ipcMain.handle(IPC.DIFF_FILE, async (_, { rel, path: relPath, repo, status } = {}) => {
-  // Older callers send only `rel` (relative to the current project dir).
-  const root = repo && _diffRepos.has(repo) ? path.resolve(repo) : (currentProjectDir ? path.resolve(currentProjectDir) : '');
-  const p = relPath != null ? relPath : rel;
-  if (!root) return { before: '', after: '' };
-  let before = '', after = '';
-  const gitPath = String(p).replace(/\\/g, '/');
-  if (status !== 'added') {
-    const r = await gitExec(['show', 'HEAD:' + gitPath], { maxBuffer: 16 << 20, dir: root });
-    if (!r.failed) before = r.stdout;
-  }
-  if (status !== 'deleted') {
-    const target = path.resolve(root, String(p || ''));
-    if (target.startsWith(root + path.sep)) { try { after = await fsp.readFile(target, 'utf8'); } catch (_) {} }   // traversal guard
-  }
-  if (looksBinary(before) || looksBinary(after)) return { binary: true };
-  return { before, after };
-});
-
-// Lightweight mtime probe for live-reload polling. Returns { rel: mtimeMs|null }.
-// File content edits bump the file's mtime; entry add/delete/rename bumps the
-// dir's. Stats run in parallel — over UNC each one is a network round-trip.
-ipcMain.handle(IPC.CODE_POLL, async (_, { paths } = {}) => {
-  const out = {};
-  if (!currentProjectDir || !Array.isArray(paths)) return out;
-  await Promise.all(paths.map(async rel => {
-    try {
-      const p = codeSafeJoin(rel);
-      out[rel] = p ? (await fsp.stat(p)).mtimeMs : null;
-    } catch (_) { out[rel] = null; }
-  }));
-  return out;
-});
-
 function getApiKeyFile() { return path.join(app.getPath('userData'), '.api-key'); }
 
 // Secrets at rest: encrypt with the OS keychain (safeStorage) when available,
@@ -5008,7 +4866,6 @@ ipcMain.on(IPC.SHOW_SETTINGS_MENU, (_, pos) => {
     { label: 'APPEARANCE & WORKFLOW PREFERENCES', enabled: false },
     { label: 'Color Themes',       click: act('theme') },
     { label: 'Chat Font Size…',    click: act('chat-font') },
-    { label: 'Edit Tabs',          click: act('edit-tabs') },
     { label: 'Keyboard Shortcuts', click: act('keyboard-shortcuts') },
     { label: 'Voice…',             click: act('voice') },
     { label: 'New Window',         click: act('new-window') },
@@ -5330,28 +5187,6 @@ ipcMain.handle(IPC.AGENT_MD_WRITE, async (_, { agent, content } = {}) => {
   } catch (_) { return false; }
 });
 
-ipcMain.on(IPC.SHOW_TABS_CONTEXT_MENU, (_, pos) => {
-  const menu = Menu.buildFromTemplate([
-    { label: 'Edit Tabs', click: () => mainWindow.webContents.send(IPC.SETTINGS_ACTION, 'edit-tabs') },
-  ]);
-  const p = pos || {};   // a missing pos → popup at the default (cursor) position
-  menu.popup({ window: mainWindow, x: p.x, y: p.y });
-});
-
-// ⋯ panels menu (app bar, right). Native for the same reason as the project menus below.
-ipcMain.on(IPC.SHOW_PANELS_MENU, (_, { x, y, items, consoleDrawer } = {}) => {
-  const send = (a) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.PANELS_MENU_ACTION, a); };
-  const list = Array.isArray(items) ? items.slice(0, 30) : [];
-  const template = list.map(it => ({ label: menuLabel(it.label), type: 'checkbox', checked: !!it.checked, click: () => send({ type: 'panel', id: String(it.id) }) }));
-  if (consoleDrawer) {
-    template.push({ type: 'separator' });
-    template.push({ label: 'Console drawer', type: 'checkbox', checked: !!consoleDrawer.open, accelerator: 'CmdOrCtrl+`', registerAccelerator: false, click: () => send({ type: 'console' }) });
-  }
-  template.push({ type: 'separator' });
-  template.push({ label: 'Edit Tabs…', click: () => send({ type: 'edit-tabs' }) });
-  Menu.buildFromTemplate(template).popup({ window: mainWindow, x: Math.round(x || 0), y: Math.round(y || 0) });
-});
-
 // Project tabs (src/project-tabs.js). Native menus, not HTML: the add-tab button can sit
 // over the browser's WebContentsView, and HTML never draws above a native view.
 const sendProjectTabAction = (a) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.PROJECT_TAB_ACTION, a); };
@@ -5434,7 +5269,6 @@ ipcMain.on(IPC.NEW_WINDOW, () => {
 
 // ── Active right-panel WebContentsView ───────────────────────────
 function getActivePickView() {
-  if (rightPanelMode === 'figma'      && figmaView)      return figmaView;
   if (rightPanelMode === 'project'   && browserView)    return browserView;
   if (rightPanelMode === 'storybook' && storybookView)  return storybookView;
   if (rightPanelMode.startsWith('url:')) {

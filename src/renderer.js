@@ -47,7 +47,7 @@ const LS = {
   profiles:     'cathode-profiles',
   auditTypes:   'cathode-audit-types',
   savedPrompts: 'cathode-saved-prompts',
-  tabs:         'cathode-tabs',
+  tabs:         'cathode-tabs',      // retired: the right-panel set is fixed now (Browser, Console, Storybook, Loops)
   storybook:    'cathode-storybook',
   usageMini:    'cathode-usage-mini',
   onboarded:    'cathode-onboarded',
@@ -63,8 +63,6 @@ const LS = {
   moveSnap:       'cathode-move-snap',              // Move tool: snap drops to elements ('0' = free arrows)
   hermesSetup:    'cathode-hermes-setup-dismissed', // Hermes setup card dismissed
   profilesAcpV2:  'cathode-profiles-acpv2',         // one-time profile→ACP migration flag
-  codeTabRetired: 'cathode-code-tab-retired',
-  loopsTabAdded: 'cathode-loops-tab-added',        // one-time: add the Loops tab to saved tab configs       // one-time code-tab retirement flag
   projects:       'cathode-projects',               // project registry [{id,name,rootDir,lastActiveAt}]
   activeProject:  'cathode-active-project',          // id of the active project
   keepServers:    'cathode-keep-servers',            // '0' = stop a project's servers when switching away (default: keep them running)
@@ -2330,7 +2328,7 @@ function baseName(p) {
   return parts[parts.length - 1] || p;
 }
 
-// File extension -> Monaco language id, shared by the Changes diff + Code viewer.
+// File extension -> Monaco language id (chat code highlighting).
 const EXT_LANG = {
   js:'javascript', jsx:'javascript', mjs:'javascript', cjs:'javascript',
   ts:'typescript', tsx:'typescript', json:'json', jsonc:'json',
@@ -2343,13 +2341,6 @@ const EXT_LANG = {
   toml:'ini', ini:'ini', conf:'ini', lua:'lua', swift:'swift', kt:'kotlin',
   dart:'dart', r:'r', pl:'perl', ps1:'powershell', bat:'bat', graphql:'graphql', gql:'graphql',
 };
-function langFor(name) {
-  const lc = name.toLowerCase();
-  if (lc === 'dockerfile' || lc.startsWith('dockerfile.')) return 'dockerfile';
-  if (lc === 'makefile') return 'plaintext';
-  const ext = lc.includes('.') ? lc.split('.').pop() : '';
-  return EXT_LANG[ext] || 'plaintext';
-}
 
 // Close a tool panel on Escape, unless focus is in one of its own text inputs.
 // isTyping(activeElement) returning true means "leave it open" (the user is typing).
@@ -3733,10 +3724,6 @@ function acpSetStatus(s, state) {
   if (s.eq) { if (state === 'thinking' || state === 'connecting' || state === 'installing') s.eq.start(); else s.eq.stop(); }
   // Alerts: error (task-complete is covered by the per-message sound on finalize)
   if (state === 'error' && prev !== 'error') { Notif.play('error'); flagSessionTab(s, 'error'); window.__voice?.errored(s); window.__voiceMode?.errored(s, 'The chat hit an error.'); }
-  // Drive the Changes tab: a new turn re-enables auto-follow + pulses the tab; when the
-  // turn ends, stop the pulse and do a final refresh so the diff reflects the end state.
-  if (state === 'thinking' && prev !== 'thinking') { window.__diffSetWorking?.(true); window.__diffUnpin?.(); }
-  if (prev === 'thinking' && state !== 'thinking') { window.__diffSetWorking?.(false); window.__diffPoke?.(); }
 }
 
 // Coalesced to one scroll per frame — streaming calls this per chunk, and an
@@ -3944,7 +3931,7 @@ function formatMsgTime(d) {
 // ── Rich chat rendering ───────────────────────────────────────────
 // Streaming appends plain text nodes (fast, O(1) per chunk). Once a message is
 // finalized we re-render it: ```fenced``` blocks become styled <pre> with Monaco
-// syntax colors (same vs-dark palette as the Code viewer — no extra dependency),
+// syntax colors (Monaco's vs-dark palette — no extra dependency),
 // and `inline code` becomes a chip. Copy still uses the raw text (see addReplyMeta).
 let _hlMonaco;
 function monacoForHighlight() {
@@ -3955,7 +3942,7 @@ function monacoForHighlight() {
     window.__amdRequire(['vs/editor/editor.main'],
       () => {
         _hlMonaco = window.monaco || null;
-        // colorize() uses the global theme — pin it dark to match the Code viewer.
+        // colorize() uses the global theme — pin it dark.
         try { _hlMonaco && _hlMonaco.editor.setTheme('vs-dark'); } catch (_) {}
         resolve(_hlMonaco);
       },
@@ -4456,8 +4443,6 @@ function appendToolDiff(body, path, oldText, newText) {
     pre.appendChild(line);
   });
   block.appendChild(pre);
-  // The agent just wrote a diff → live-update the Changes tab, following this file.
-  try { window.__diffPoke?.(path); } catch (_) {}
 }
 // Render one tool-call `content` payload into a card body. Handles ACP's array or
 // single-object forms, diff blocks (edits) and text blocks (output). Returns true if
@@ -4987,7 +4972,7 @@ function leftPanelMinWidth() {
   const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
   const gap = parseFloat(cs.gap) || 10;
   const w = (id) => { const el = document.getElementById(id); return el ? el.offsetWidth : 0; };
-  return Math.ceil(pad + w('views-label') + w('views-toggles') + gap + 6);
+  return Math.ceil(pad + w('btn-loops') + w('views-label') + w('views-toggles') + gap * 2 + 6);
 }
 
 let dragClientX = 0, dragRaf = 0;
@@ -5084,7 +5069,7 @@ document.getElementById('btn-open-strip')?.addEventListener('click', () => userS
   // Only consulted if this engine doesn't expose app-region through computed style —
   // mirrors the stylesheet's drag / no-drag rules for those three bars.
   const FALLBACK_DRAG    = '#app-bar, #app-bar-spacer, #terminal-header, #tab-bar';
-  const FALLBACK_NO_DRAG = 'button, input, select, textarea, a, img, #right-panel-tabs, #window-controls, #project-switch, #project-tabs, #tab-bar > *, #terminal-header > *';
+  const FALLBACK_NO_DRAG = 'button, input, select, textarea, a, img, #right-panel-tabs, #window-controls, #project-switch, #btn-loops, #project-tabs, #tab-bar > *, #terminal-header > *';
   let probing = false;
 
   // app-region is not inherited: the nearest element that sets it decides.
@@ -5186,7 +5171,6 @@ document.getElementById('app-logo')?.addEventListener('click', e => {
 });
 
 let openAuditPromptsModal      = null;
-let openEditTabsModal          = null;
 let openMcpToolsModal          = null;
 let openKeyboardShortcutsModal = null;
 
@@ -5204,7 +5188,6 @@ ipcRenderer.on(IPC.SETTINGS_ACTION, (_, action) => {
     case 'auth':          openAuthModal();           break;
     case 'claude-md':     openClaudeMdModal();       break;
     case 'audit-prompts': openAuditPromptsModal?.(); break;
-    case 'edit-tabs':     openEditTabsModal?.();     break;
     case 'voice':         window.__voice?.openSettings(); break;
     case 'mcp-tools':          openMcpToolsModal?.();          break;
     case 'keyboard-shortcuts': openKeyboardShortcutsModal?.(); break;
@@ -6427,7 +6410,6 @@ document.addEventListener('click', (e) => {
 const tabBar            = document.getElementById('tab-bar');
 const rightSb           = document.getElementById('right-storybook');
 const browserPlaceholder = document.getElementById('browser-placeholder');
-const codePanel         = document.getElementById('code-panel');
 const consolePanel      = document.getElementById('console-panel');
 // Console drawer under the Browser (src/console-drawer.js). Layout 'tab' keeps the old
 // full-panel Console tab; 'drawer' hides that tab and docks the console under the page.
@@ -6438,16 +6420,7 @@ const consoleDrawer = require('./console-drawer').init({
   isBrowserActive: () => projectTabActive(),
   onOpen: () => window.__onConsoleTabActive?.(),
   onLayoutChange: (kind) => {
-    const consoleTab = () => {
-      let t = tabsConfig.find(x => x.type === 'console');
-      if (!t) {   // removed via Edit Tabs → bring it back next to Browser for tab layout
-        t = defaultTabFor('console');
-        const at = tabsConfig.findIndex(x => x.type === 'project');
-        tabsConfig.splice(at + 1, 0, t);
-        try { localStorage.setItem(LS.tabs, JSON.stringify(tabsConfig)); } catch (_) {}
-      }
-      return t;
-    };
+    const consoleTab = () => tabsConfig.find(x => x.type === 'console');
     const browserTab = () => tabsConfig.find(x => x.type === 'project');
     if (kind === 'tab' || kind === 'drawer') renderViewTabs();
     const target = (kind === 'tab' || kind === 'show-tab') ? consoleTab() : browserTab();
@@ -6468,19 +6441,10 @@ document.getElementById('console-layout')?.addEventListener('click', () => {
 });
 document.getElementById('console-drawer-close')?.addEventListener('click', () => consoleDrawer?.setOpen(false));
 syncConsoleLayoutButton();
-// One-time pointer for people upgrading: where the Console and the other tabs went.
-setTimeout(() => {
-  try {
-    if (localStorage.getItem('cathode-panels-moved-hint') || !consoleDrawer || consoleDrawer.layout() !== 'drawer') return;
-    localStorage.setItem('cathode-panels-moved-hint', '1');
-  } catch (_) { return; }
-  showToast('Console now opens under the page: the console button in the address bar, or Ctrl+`. Other panels are in ⋯ at the top right.', { duration: 10000 });
-}, 2500);
 // View tabs shown in the app bar: in drawer layout the Console lives under the page, not in a tab.
 function visibleViewTabs() {
   return tabsConfig.filter(t => !(t.type === 'console' && consoleDrawer && consoleDrawer.layout() === 'drawer'));
 }
-const diffPanel         = document.getElementById('diff-panel');
 
 const viewTabThumb = document.getElementById('view-tab-thumb');
 
@@ -6492,19 +6456,15 @@ function updateViewTabThumb() {
 }
 
 // ── Tab configuration ──────────────────────────────────────────────
-// TAB_TYPES is the single catalog for built-in view-tab types: the default
-// config, the Edit Tabs modal (defaults + add-options), and the icon map all
-// derive from it. To add a tab type: add it here, then handle its panel in
-// activateViewTab (and main.js right-panel-mode if it needs a native view).
+// TAB_TYPES is the fixed set of right-panel views: the Browser (home), the Console (when
+// it's laid out as a tab rather than the drawer), Storybook (its button in the address
+// bar) and Loops (the pill in the Views bar). To add one: add it here, then handle its
+// panel in activateViewTab (and main.js right-panel-mode if it needs a native view).
 const TAB_ICONS = {
   project:   `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><path opacity="0.4" d="M9.5 5.5C9.5 3.96 8.573 2.65005 7.25 2.06995V5.75H4.25V2.06995C2.927 2.65005 2 3.9599 2 5.5C2 7.0401 2.927 8.34995 4.25 8.93005V15.25C4.25 15.8 4.698 16.25 5.25 16.25H6.25C6.802 16.25 7.25 15.8 7.25 15.25V8.93005C8.573 8.34995 9.5 7.0401 9.5 5.5Z" fill="currentColor" stroke="none"/><path opacity="0.4" d="M15.25 9.25V15.25C15.25 15.8 14.802 16.25 14.25 16.25H13.25C12.698 16.25 12.25 15.8 12.25 15.25V9.25" fill="currentColor" stroke="none"/><path d="M9.5 5.5C9.5 3.96 8.573 2.65005 7.25 2.06995V5.75H4.25V2.06995C2.927 2.65005 2 3.9599 2 5.5C2 7.0401 2.927 8.34995 4.25 8.93005V15.25C4.25 15.8 4.698 16.25 5.25 16.25H6.25C6.802 16.25 7.25 15.8 7.25 15.25V8.93005C8.573 8.34995 9.5 7.0401 9.5 5.5Z"/><path d="M15.25 9.25V15.25C15.25 15.8 14.802 16.25 14.25 16.25H13.25C12.698 16.25 12.25 15.8 12.25 15.25V9.25"/><path d="M11.25 9.25H16.25"/><path d="M13.75 9.25V2.25"/><path d="M13.75 5.25L14.75 3.5L14.25 1.75H13.25L12.75 3.5L13.75 5.25Z" fill="currentColor"/></g></svg>`,
-  figma:     `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M7.60001 14.4262V13.1137H6.28653C5.56228 13.1138 4.97418 13.7019 4.97403 14.4262C4.97403 15.1506 5.56219 15.7395 6.28653 15.7397V17.1401L6.00919 17.1254C4.64178 16.9862 3.57364 15.8301 3.57364 14.4262C3.57379 12.9287 4.78908 11.7135 6.28653 11.7133H9.0004V14.4262L8.98575 14.7035C8.84681 16.0712 7.69066 17.1401 6.28653 17.1401V15.7397C7.011 15.7397 7.60001 15.1507 7.60001 14.4262Z" fill="currentColor"/><path d="M3.57364 8.99986C3.57379 7.50241 4.78908 6.28712 6.28653 6.28697H9.0004V11.7137H6.28653V10.3133H7.60001V7.68736H6.28653C5.56228 7.68751 4.97418 8.27561 4.97403 8.99986C4.97403 9.72424 5.56219 10.3132 6.28653 10.3133V11.7137L6.00919 11.6991C4.64178 11.5599 3.57364 10.4038 3.57364 8.99986Z" fill="currentColor"/><path d="M3.57364 3.57353C3.57379 2.07608 4.78908 0.86079 6.28653 0.860641H9.0004V6.2874H6.28653V4.88701H7.60001V2.26103H6.28653C5.56228 2.26118 4.97418 2.84928 4.97403 3.57353C4.97403 4.29791 5.56219 4.88686 6.28653 4.88701V6.2874L6.00919 6.27275C4.64178 6.13356 3.57364 4.97747 3.57364 3.57353Z" fill="currentColor"/><path d="M11.7135 2.26076C12.4377 2.26087 13.0257 2.84904 13.026 3.57326C13.026 4.29766 12.4378 4.88662 11.7135 4.88673H8.74548V6.29658L11.7135 6.28712L11.9908 6.27248C13.3582 6.13332 14.4263 4.97722 14.4263 3.57326C14.4261 2.16945 13.3581 1.01315 11.9908 0.874039L11.7135 0.860367L8.74548 0.883499V2.27022L11.7135 2.26076Z" fill="currentColor"/><path d="M13.0264 8.99986C13.0262 8.27552 12.4373 7.68736 11.7129 7.68736C10.9887 7.68751 10.4006 8.27561 10.4004 8.99986C10.4004 9.72424 10.9886 10.3132 11.7129 10.3133V11.7137L11.4356 11.6991C10.0682 11.5599 9.00003 10.4038 9.00003 8.99986C9.00018 7.50241 10.2155 6.28712 11.7129 6.28697C13.2105 6.28697 14.4266 7.50232 14.4268 8.99986L14.4121 9.27721C14.2732 10.6449 13.117 11.7137 11.7129 11.7137V10.3133C12.4374 10.3133 13.0264 9.72433 13.0264 8.99986Z" fill="currentColor"/></svg>`,
   storybook: `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><path d="m9,15.051c.17,0,.339-.045.494-.134.643-.371,1.732-.847,3.141-.845.899.001,1.667.197,2.27.435.648.255,1.344-.24,1.344-.937V4.487c0-.354-.181-.68-.486-.86-.5393-.3183-1.4027-.7163-2.513-.8308"/><path d="m9,15.051c-.17,0-.339-.045-.494-.134-.643-.371-1.732-.847-3.141-.845-.899.001-1.667.197-2.27.435-.648.255-1.344-.237-1.344-.933V4.484c0-.354.181-.676.486-.856.637-.376,1.726-.863,3.14-.863,1.89,0,3.198.872,3.624,1.182"/><path d="m8.999,15.051c.6301-1.3222,1.9537-2.2143,3.6105-2.3971.3692-.0407.6405-.3676.6405-.739V2.3259c0-.4569-.4081-.8165-.8599-.7486-1.5127.2275-2.7746,1.0598-3.3911,2.3686v11.105Z"/></g></svg>`,
-  url:       `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><circle cx="9" cy="9" r="7"/><path d="M9 2c0 0-2.5 3-2.5 7s2.5 7 2.5 7"/><path d="M9 2c0 0 2.5 3 2.5 7S9 16 9 16"/><line x1="2" y1="9" x2="16" y2="9"/><path d="M2.75 6h12.5"/><path d="M2.75 12h12.5"/></g></svg>`,
-  code:      `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="1.75" y="2.75" width="14.5" height="12.5" rx="2"/><circle cx="4.25" cy="5.25" r=".75" fill="currentColor" stroke="none"/><circle cx="6.75" cy="5.25" r=".75" fill="currentColor" stroke="none"/><polyline points="10.75 12.25 13 10 10.75 7.75"/><polyline points="7.25 12.25 5 10 7.25 7.75"/></g></svg>`,
   console:   `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="1.75" y="2.75" width="14.5" height="12.5" rx="2"/><polyline points="4.75 7 7.25 9 4.75 11"/><line x1="8.75" y1="11.5" x2="12.5" y2="11.5"/></g></svg>`,
   loops:     `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6"/><path d="M2.5 2v3h3"/><path d="M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9"/><path d="M13.5 14v-3h-3"/></svg>`,
-  diff:      `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 18 18"><g stroke-linecap="round" stroke-width="1.25" fill="none" stroke="currentColor" stroke-linejoin="round"><circle cx="4.75" cy="4" r="1.75"/><circle cx="4.75" cy="14" r="1.75"/><path d="M4.75 5.75v6.5"/><path d="M13.25 14V8.5c0-1.1-.9-2-2-2H8.5"/><polyline points="10.5 4.25 8 6.5 10.5 8.75"/></g></svg>`,
 };
 
 function toRoman(n) {
@@ -6516,13 +6476,7 @@ function toRoman(n) {
 }
 
 function getTabIconHtml(tab) {
-  if (tab.type === 'url' && tab.url) {
-    try {
-      const { hostname } = new URL(tab.url);
-      return `<img class="tab-favicon" src="https://www.google.com/s2/favicons?domain=${hostname}&sz=16" width="14" height="14" />`;
-    } catch (_) {}
-  }
-  return TAB_ICONS[tab.type] || TAB_ICONS.url;
+  return TAB_ICONS[tab.type] || '';
 }
 
 function equalizeTabWidths() {
@@ -6569,10 +6523,7 @@ function equalizeTabWidths() {
 
 const TAB_TYPES = {
   project:   { label: 'Browser' },
-  code:      { label: 'Code Viewer' },
-  diff:      { label: 'Changes' },
   console:   { label: 'Console' },
-  figma:     { label: 'Figma' },
   storybook: { label: 'Storybook' },
   loops:     { label: 'Loops' },   // Loopdeck — every PR loop + what needs you (main starts it on open)
 };
@@ -6583,51 +6534,11 @@ function defaultTabFor(type) {
   return { id: type, type, label: TAB_TYPES[type].label };
 }
 
-// Code Viewer is opt-in — not a default tab (add it via Edit Tabs). The Changes
-// tab covers diffs, which is what most people reach the Code Viewer for.
-const DEFAULT_TABS_CONFIG = BUILTIN_TAB_ORDER.filter(t => t !== 'code').map(defaultTabFor);
+const DEFAULT_TABS_CONFIG = BUILTIN_TAB_ORDER.map(defaultTabFor);
 
-let tabsConfig = (() => {
-  try {
-    const s = localStorage.getItem(LS.tabs);
-    if (s) {
-      const cfg = JSON.parse(s);
-      if (Array.isArray(cfg)) {
-        let changed = false;
-        // Code Viewer is no longer a default tab — retire the auto-added default
-        // once. Renamed/custom code tabs are left alone, and it can be re-added.
-        if (!localStorage.getItem(LS.codeTabRetired)) {
-          const ci = cfg.findIndex(t => t.type === 'code' && (t.label === 'Code' || t.label === 'Code Viewer'));
-          if (ci !== -1) { cfg.splice(ci, 1); changed = true; }
-          localStorage.setItem(LS.codeTabRetired, '1');
-        }
-        // Rename the Working File tab → Browser (one-time for saved configs).
-        const _proj = cfg.find(t => t.type === 'project' && t.label === 'Working File');
-        if (_proj) { _proj.label = 'Browser'; changed = true; }
-        // Ensure the Changes (diff) tab exists (after Working File) for older configs.
-        if (!cfg.find(t => t.type === 'diff')) {
-          const at = Math.max(0, cfg.findIndex(t => t.type === 'project')) + 1;
-          cfg.splice(at, 0, defaultTabFor('diff'));
-          changed = true;
-        }
-        // Ensure the Console tab exists (after the Changes tab) for older configs.
-        if (!cfg.find(t => t.type === 'console')) {
-          const at = Math.max(0, cfg.findIndex(t => t.type === 'diff')) + 1;
-          cfg.splice(at, 0, defaultTabFor('console'));
-          changed = true;
-        }
-        // Add the Loops tab once to older configs; removing it afterwards sticks.
-        if (!localStorage.getItem(LS.loopsTabAdded)) {
-          if (!cfg.find(t => t.type === 'loops')) { cfg.push(defaultTabFor('loops')); changed = true; }
-          localStorage.setItem(LS.loopsTabAdded, '1');
-        }
-        if (changed) localStorage.setItem(LS.tabs, JSON.stringify(cfg));
-        return cfg;   // only a validated array — non-array JSON falls through to defaults
-      }
-    }
-  } catch (_) {}
-  return DEFAULT_TABS_CONFIG.map(t => ({ ...t }));
-})();
+// Fixed — no longer user-editable (the old Edit Tabs list in localStorage is ignored).
+let tabsConfig = DEFAULT_TABS_CONFIG.map(t => ({ ...t }));
+try { localStorage.removeItem(LS.tabs); localStorage.removeItem('cathode-code-tab-retired'); localStorage.removeItem('cathode-loops-tab-added'); localStorage.removeItem('cathode-panels-moved-hint'); } catch (_) {}
 
 let activeViewTabId = tabsConfig[0]?.id || 'project';
 
@@ -6685,36 +6596,27 @@ function activateViewTab(tabId, silent = false) {
   if (cnRight) cnRight.textContent = (tab.label || tabId).toUpperCase();
   const isProject   = tab.type === 'project';
   const isStorybook = tab.type === 'storybook';
-  const isCode      = tab.type === 'code';
   const isConsole   = tab.type === 'console';
-  const isDiff      = tab.type === 'diff';
   tabBar.style.display             = isProject   ? '' : 'none';
   rightSb.style.display            = isStorybook ? 'flex' : 'none';
   window.__renderSbTab?.();   // show/hide the Storybook instance bar for this tab (set by the sb section)
   browserPlaceholder.style.display = isProject   ? '' : 'none';
-  if (codePanel) codePanel.style.display = isCode ? 'flex' : 'none';
   if (consolePanel) consolePanel.style.display = isConsole ? 'flex' : 'none';
   consoleDrawer?.sync();   // drawer layout: shows the console under the page while Browser is active
-  if (diffPanel) diffPanel.style.display = isDiff ? 'flex' : 'none';
   setProjectToolsVisible(isProject || isStorybook, !silent);   // pick tools also apply to the Storybook preview
-  // The Code Viewer, Console and Changes tabs have no live web page, so none of
-  // the page tools apply — hide every always-visible pick tool there.
-  // `disabled` also blocks their Alt-hotkeys.
-  const noPageTools = isCode || isConsole || isDiff || tab.type === 'loops';
-  // No live page → hide the whole tool rail (not just its buttons), so the divider
-  // grips close the gap and the corner fillets vanish. Covers Code, Console & Changes.
+  // The Console and Loops panels have no live web page, so none of the page tools
+  // apply — hide every always-visible pick tool there. `disabled` also blocks their
+  // Alt-hotkeys. No live page → hide the whole tool rail (not just its buttons), so the
+  // divider grips close the gap and the corner fillets vanish.
+  const noPageTools = isConsole || tab.type === 'loops';
   document.getElementById('toolbar')?.classList.toggle('no-page-tools', noPageTools);
   document.querySelectorAll('#toolbar > .pick-btn').forEach(b => {
     b.style.display = noPageTools ? 'none' : '';
     b.disabled = noPageTools;
   });
-  if (isCode) window.__onCodeTabActive?.();
-  else window.__onCodeTabInactive?.();
   if (isConsole) window.__onConsoleTabActive?.();
-  if (isDiff) window.__onDiffTabActive?.();
-  else window.__onDiffTabInactive?.();
   if (!silent) {
-    const mode = tab.type === 'url' ? 'url:' + tab.url : tab.type === 'loops' ? 'url:' + LOOPDECK_URL : tab.type;
+    const mode = tab.type === 'loops' ? 'url:' + LOOPDECK_URL : tab.type;
     ipcRenderer.send(IPC.RIGHT_PANEL_MODE, mode);
     updateWfEmpty();   // re-evaluate when the user switches view tabs (guarded to user actions to avoid init TDZ)
   }
@@ -6748,15 +6650,12 @@ function alignTabIconGaps() {
   });
 }
 
-// App-bar right cluster. The Browser is home and has no tab of its own; Loops is pinned as
-// an icon; any other panel you open (Changes, Figma, Storybook…) shows as a labelled tab
-// with ✕ back to the Browser while it's up; everything else lives in the ⋯ menu.
-const PINNED_VIEW_TYPES = new Set(['loops']);
-const MORE_ICON = '<svg viewBox="0 0 18 18" width="16" height="16" fill="currentColor"><circle cx="3.75" cy="9" r="1.4"/><circle cx="9" cy="9" r="1.4"/><circle cx="14.25" cy="9" r="1.4"/></svg>';
+// App-bar right cluster. The Browser is home and has no tab of its own. Storybook and Loops
+// have their own buttons (the Storybook icon in the address bar, the Loops pill in the Views
+// bar), so the only thing that can show here is the Console when it's laid out as a tab: a
+// labelled chip with ✕ back to the Browser while it's up.
+const PILL_VIEW_TYPES = new Set(['loops', 'storybook']);
 const CHIP_CLOSE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>';
-function menuViewTabs() {   // what the ⋯ menu lists
-  return visibleViewTabs().filter(t => t.type !== 'project' && !PINNED_VIEW_TYPES.has(t.type));
-}
 function showBrowserView() {
   const b = tabsConfig.find(t => t.type === 'project');
   if (b) activateViewTab(b.id);
@@ -6764,40 +6663,105 @@ function showBrowserView() {
 function renderViewTabs() {
   const container = document.getElementById('right-panel-tabs');
   container.querySelectorAll('.view-tab').forEach(b => b.remove());
+  paintLoopsPill();
   visibleViewTabs().forEach(tab => {
-    const pinned = PINNED_VIEW_TYPES.has(tab.type);
-    const chip = !pinned && tab.type !== 'project' && tab.id === activeViewTabId;
-    if (!pinned && !chip) return;
+    if (PILL_VIEW_TYPES.has(tab.type)) return;
+    const chip = tab.type !== 'project' && tab.id === activeViewTabId;
+    if (!chip) return;
     const btn = document.createElement('button');
-    btn.className = 'view-tab' + (tab.id === activeViewTabId ? ' active' : '') + (chip ? ' vt-chip' : '');
+    btn.className = 'view-tab active vt-chip';
     btn.dataset.view = tab.id;
-    btn.title = chip ? tab.label + ' — ✕ returns to the Browser' : tab.label;
+    btn.title = tab.label + ' — ✕ returns to the Browser';
     btn.innerHTML = `<span class="vt-blob"></span>${getTabIconHtml(tab)}<span class="view-tab-label">${escHtml(tab.label)}</span>`
-      + (chip ? `<span class="vt-chip-close" role="button" aria-label="Back to the Browser">${CHIP_CLOSE}</span>` : '');
+      + `<span class="vt-chip-close" role="button" aria-label="Back to the Browser">${CHIP_CLOSE}</span>`;
     btn.addEventListener('click', (e) => {
       if (e.target.closest('.vt-chip-close')) { showBrowserView(); return; }
-      // Pinned icon: a second click goes back to the Browser.
-      if (pinned && tab.id === activeViewTabId) { showBrowserView(); return; }
       activateViewTab(tab.id);
     });
     container.appendChild(btn);
   });
-  const more = document.createElement('button');
-  more.className = 'view-tab vt-more';
-  more.id = 'vt-more';
-  more.title = 'More panels';
-  more.innerHTML = `<span class="vt-blob"></span>${MORE_ICON}`;
-  more.addEventListener('click', () => {
-    const r = more.getBoundingClientRect();
-    ipcRenderer.send(IPC.SHOW_PANELS_MENU, {
-      x: r.left, y: r.bottom,
-      items: menuViewTabs().map(t => ({ id: t.id, label: t.label, checked: t.id === activeViewTabId })),
-      consoleDrawer: consoleDrawer && consoleDrawer.layout() === 'drawer' ? { open: consoleDrawer.isOpen() } : null,
-    });
-  });
-  container.appendChild(more);
-  requestAnimationFrame(() => { alignTabIconGaps(); equalizeTabWidths(); updateViewTabThumb(); window.__diffRefreshTabDeco?.(); window.__sbRefreshTabDeco?.(); });
+  requestAnimationFrame(() => { alignTabIconGaps(); equalizeTabWidths(); updateViewTabThumb(); window.__sbRefreshTabDeco?.(); });
 }
+
+// ── Project tabs at the bar's centre ───────────────────────────────
+// The tabs sit between two spacers. Whatever is left of them (logo, ⊞, +) and right of them
+// (panel icons, window controls) differ in width, so each spacer's flex-basis makes up the
+// difference and both then grow equally: the tabs' centre is the window's centre until
+// there isn't room, and then they simply fill what's left.
+function centerProjectTabs() {
+  const bar = document.getElementById('app-bar');
+  const l = document.getElementById('app-bar-spacer-left');
+  const r = document.getElementById('app-bar-spacer');
+  if (!bar || !l || !r) return;
+  const b = bar.getBoundingClientRect();
+  const left = l.getBoundingClientRect().left - b.left;    // logo … + (fixed widths)
+  const right = b.right - r.getBoundingClientRect().right; // panel icons … window controls
+  bar.style.setProperty('--bar-comp-l', Math.max(0, right - left) + 'px');
+  bar.style.setProperty('--bar-comp-r', Math.max(0, left - right) + 'px');
+}
+{
+  let raf = 0;
+  const later = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; centerProjectTabs(); }); };
+  const ro = new ResizeObserver(later);
+  ['app-bar', 'app-bar-logo', 'pt-actions', 'right-panel-tabs', 'window-controls'].forEach(id => { const el = document.getElementById(id); if (el) ro.observe(el); });
+  window.addEventListener('resize', later);
+  later();
+}
+
+// ── Loops pill (Views bar) ─────────────────────────────────────────
+// Click → the Loops panel (again → back to the Browser). Shows how many loops are running
+// and, in an accent badge, how many need you — polled from Loopdeck through main.
+function loopsTab() { return tabsConfig.find(t => t.type === 'loops'); }
+function paintLoopsPill() {
+  const btn = document.getElementById('btn-loops');
+  if (!btn) return;
+  const t = loopsTab();
+  const on = !!t && t.id === activeViewTabId;
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+(function initLoopsPill() {
+  const btn = document.getElementById('btn-loops');
+  if (!btn) return;
+  btn.querySelector('.lp-icon').innerHTML = TAB_ICONS.loops || '';
+  btn.addEventListener('click', () => {
+    const t = loopsTab();
+    if (!t) return;
+    if (t.id === activeViewTabId) showBrowserView(); else activateViewTab(t.id);
+    setTimeout(pollLoops, 1500);   // opening starts the server if it was down
+  });
+  const countEl = document.getElementById('loops-count');
+  const badgeEl = document.getElementById('loops-badge');
+  let started = false, timer = 0;
+  async function pollLoops() {
+    clearTimeout(timer);
+    let s = { up: false, total: 0, you: 0 };
+    try { s = await ipcRenderer.invoke(IPC.LOOPS_SUMMARY, { start: !started }) || s; } catch (_) {}
+    started = true;
+    countEl.hidden = !(s.up && s.total > 0);
+    countEl.textContent = String(s.total);
+    badgeEl.hidden = !(s.you > 0);
+    badgeEl.textContent = s.you > 9 ? '9+' : String(s.you);
+    btn.classList.toggle('needs-you', s.you > 0);
+    btn.title = !s.up ? 'Loops — Loopdeck isn’t running (opening it starts it)'
+      : s.you > 0 ? `Loops — ${s.you} need${s.you === 1 ? 's' : ''} you${s.first ? ': ' + s.first : ''}`
+      : s.total ? `Loops — ${s.total} running, none need you` : 'Loops — none running';
+    timer = setTimeout(pollLoops, document.hasFocus() ? 8000 : 20000);
+  }
+  window.addEventListener('focus', () => pollLoops());
+  window.__pollLoops = pollLoops;
+  pollLoops();
+})();
+
+// ── Storybook buttons (address bar + Storybook bar) ────────────────
+// The book icon beside the console button opens the Storybook panel; the same icon in the
+// Storybook bar (shown pressed) goes back to the Browser.
+function toggleStorybookPanel() {
+  const t = tabsConfig.find(x => x.type === 'storybook');
+  if (!t) return;
+  if (t.id === activeViewTabId) showBrowserView(); else activateViewTab(t.id);
+}
+document.querySelectorAll('.btn-storybook').forEach(b => b.addEventListener('click', toggleStorybookPanel));
 
 renderViewTabs();
 activateViewTab(activeViewTabId, true);
@@ -6849,19 +6813,6 @@ window.addEventListener('resize', scheduleDodge);
 ['left-panel', 'toolbar'].forEach(id => { const el = document.getElementById(id); if (el) new ResizeObserver(scheduleDodge).observe(el); });
 setInterval(scheduleDodge, 400);                              // catch-all for content-driven layout shifts
 scheduleDodge();
-
-ipcRenderer.on(IPC.PANELS_MENU_ACTION, (_, a = {}) => {
-  if (a.type === 'panel' && a.id) {
-    if (a.id === activeViewTabId) showBrowserView();   // ticked item → toggle back to the page
-    else activateViewTab(a.id);
-  } else if (a.type === 'console') consoleDrawer?.toggle();
-  else if (a.type === 'edit-tabs') openEditTabsModal?.();
-});
-
-document.getElementById('right-panel-tabs')?.addEventListener('contextmenu', e => {
-  e.preventDefault();
-  ipcRenderer.send(IPC.SHOW_TABS_CONTEXT_MENU, { x: e.clientX, y: e.clientY });
-});
 
 // ── Browser tabs & address bar ────────────────────────────────────
 const addressBar    = document.getElementById('address-bar');
@@ -7197,7 +7148,7 @@ ipcRenderer.on(IPC.BROWSER_NAV_STATE, (_, { canGoBack } = {}) => {
 let openEditDevicesModal = null;   // set by the edit-devices modal IIFE
 (function initDeviceDropdown() {
   const btn   = document.getElementById('btn-device');
-  const label = document.getElementById('btn-device-label');
+
   if (!btn) return;
 
   // Built-in presets (CSS-pixel viewport sizes) — mirrors Chrome's list.
@@ -7236,7 +7187,8 @@ let openEditDevicesModal = null;   // set by the edit-devices modal IIFE
 
   function persist() { localStorage.setItem(LS.deviceActive, JSON.stringify(active)); }
   function setLabel() {
-    label.textContent = active.default ? 'Default view' : (active.name || 'Responsive');
+    const name = active.default ? 'Default view' : (active.name || 'Responsive');
+    btn.title = `Viewport: ${name} — click to change`;
     btn.classList.toggle('emulating', !active.default);
   }
   function sendActive() {
@@ -11248,228 +11200,6 @@ ipcRenderer.on(IPC.UPDATE_AVAILABLE, (_, info) => {
   window.__onConsoleTabActive = () => render();
 })();
 
-// ── Changes / Diff tab ────────────────────────────────────────────
-(function initDiff() {
-  const panel = document.getElementById('diff-panel');
-  if (!panel) return;
-  const listEl   = document.getElementById('diff-list');
-  const emptyEl  = document.getElementById('diff-empty');
-  const editorEl = document.getElementById('diff-editor');
-  const branchEl = document.getElementById('diff-branch');
-  const sendBtn  = document.getElementById('diff-send');
-
-  let monaco = null, diffEditor = null, models = null;
-  let files = [], selected = null;
-  let reqToken = 0;   // guards against out-of-order diff-file responses
-  // Live-update state (Cursor-style): the tab refreshes in place as the agent edits.
-  let pollTimer = null, busy = false, queued = false, queuedFollow = null;
-  let selSig = '', lastCount = 0, userPinned = false, workCount = 0;
-  let pokeTimer = null, pokeFollow = null;
-
-  const esc = escHtml;   // canonical helper (was a byte-identical local copy)
-  const base = baseName;   // shared module-level helper (was a local duplicate)
-  function loadMonaco() {
-    return new Promise(res => {
-      if (window.monaco) return res(window.monaco);
-      if (!window.__amdRequire) return res(null);
-      // Third arg = onError: without it a failed 'vs/' asset load never settles
-      // this Promise, hanging every `await ensureEditor()` forever. Callers handle null.
-      window.__amdRequire(['vs/editor/editor.main'], () => res(window.monaco), () => res(null));
-    });
-  }
-  async function ensureEditor() {
-    if (diffEditor) return diffEditor;
-    monaco = await loadMonaco();
-    if (!monaco) return null;
-    diffEditor = monaco.editor.createDiffEditor(editorEl, {
-      readOnly: true, theme: 'vs-dark', automaticLayout: true, renderSideBySide: true,
-      fontSize: 12.5, lineHeight: 18, minimap: { enabled: false }, scrollBeyondLastLine: false,
-      renderOverviewRuler: false,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    });
-    return diffEditor;
-  }
-
-  const SM = {
-    added:    { l: 'A', c: '#4ade80' },
-    modified: { l: 'M', c: '#f59e0b' },
-    deleted:  { l: 'D', c: '#ef4444' },
-    renamed:  { l: 'R', c: '#4a9eff' },
-  };
-  function renderList(changedRels) {
-    const top = listEl.scrollTop;   // preserve list scroll across live re-renders
-    listEl.innerHTML = files.map((f, i) => {
-      const m = SM[f.status] || SM.modified;
-      const st = (f.added != null || f.deleted != null)
-        ? '<span class="diff-stat"><span class="add">+' + (f.added || 0) + '</span><span class="del">−' + (f.deleted || 0) + '</span></span>' : '';
-      const flash = changedRels && changedRels.has(f.rel) ? ' diff-flash' : '';
-      return '<div class="diff-file' + (selected && f.rel === selected.rel ? ' active' : '') + flash + '" data-i="' + i + '">'
-        + '<span class="diff-badge" style="color:' + m.c + ';border-color:' + m.c + '66">' + m.l + '</span>'
-        + '<span class="diff-name" title="' + esc(f.rel) + '">' + esc(f.rel) + '</span>' + st + '</div>';
-    }).join('');
-    listEl.scrollTop = top;
-  }
-  async function pickFolder() {
-    // A plain folder dialog: PICK_PROJECT_DIR also repoints main's project dir behind
-    // the switcher's back. Opening it as a project keeps the chip, agents and this tab in step.
-    const dir = await ipcRenderer.invoke(IPC.SHOW_FOLDER_DIALOG).catch(() => null);
-    if (!dir) return;
-    if (typeof window.__activateProjectDir === 'function') window.__activateProjectDir(dir);
-    else { ipcRenderer.send(IPC.SET_PROJECT_DIR, { dir }); try { localStorage.setItem(LS.projectDir, dir); } catch (_) {} }
-    refresh();
-  }
-  document.getElementById('diff-folder')?.addEventListener('click', pickFolder);
-  function showEmpty(reason) {
-    editorEl.style.display = 'none';
-    emptyEl.style.display = 'flex';
-    emptyEl.innerHTML = '';
-    const msg = document.createElement('div');
-    msg.className = 'diff-empty-msg';
-    msg.textContent =
-      reason === 'no-folder' ? 'No project folder selected.' :
-      reason === 'not-git'   ? 'This folder is not a git repository.' :
-      reason === 'no-git'    ? 'Git was not found — install it or add it to PATH.' :
-      'No uncommitted changes — the working tree is clean.';
-    emptyEl.appendChild(msg);
-    // Folder-related states: offer a picker so Changes can be pointed at the real project.
-    if (reason === 'no-folder' || reason === 'not-git') {
-      const btn = document.createElement('button');
-      btn.className = 'diff-empty-btn';
-      btn.textContent = 'Select project folder…';
-      btn.addEventListener('click', pickFolder);
-      emptyEl.appendChild(btn);
-    }
-  }
-  async function selectFile(f, { preserveView = false, changedRels = null } = {}) {
-    const token = ++reqToken;          // captured before any await (matches click order)
-    const prevRel = selected && selected.rel;
-    selected = f; renderList(changedRels);
-    const sig = f.rel + '|' + f.status + '|' + f.added + '|' + f.deleted;
-    // Same file, same diff shape, model already loaded → nothing to redraw. This is
-    // what keeps live refreshes from flickering the editor when only *other* files changed.
-    if (preserveView && prevRel === f.rel && sig === selSig && models) return;
-    const ed = await ensureEditor();
-    if (!ed) { showEmpty('no-git'); return; }
-    if (token !== reqToken) return;    // superseded while Monaco loaded
-    let res;
-    try { res = await ipcRenderer.invoke(IPC.DIFF_FILE, { rel: f.rel, path: f.path, repo: f.repo, status: f.status }); }
-    catch (_) { res = null; }
-    if (token !== reqToken) return;    // a newer selection won — drop this stale result
-    emptyEl.style.display = 'none';
-    editorEl.style.display = '';
-    const lang = res && res.binary ? 'plaintext' : langFor(base(f.rel));
-    const before = res && res.binary ? '(binary file)' : ((res && res.before) || '');
-    const after  = res && res.binary ? '(binary file)' : ((res && res.after) || '');
-    // Same file being re-diffed (agent edited it again) → keep scroll/cursor in place.
-    const view = (preserveView && prevRel === f.rel && models) ? ed.saveViewState() : null;
-    const orig = monaco.editor.createModel(before, lang);
-    const mod  = monaco.editor.createModel(after, lang);
-    ed.setModel({ original: orig, modified: mod });
-    if (view) { try { ed.restoreViewState(view); } catch (_) {} }
-    ed.layout();
-    if (models) { models.original.dispose(); models.modified.dispose(); }
-    models = { original: orig, modified: mod };
-    selSig = sig;
-  }
-  const panelVisible = () => !!panel && getComputedStyle(panel).display !== 'none';
-  // The active project's folders (root + linked) — asked for explicitly, so the tab
-  // shows the project you're on even if something else repointed main's project dir.
-  // Empty (no active project) lets main fall back to its current dir.
-  function activeProjectDirs() {
-    try {
-      const id = currentProjectId();
-      const p = JSON.parse(localStorage.getItem(LS.projects) || '[]').find(x => x.id === id);
-      return p ? [p.rootDir, ...(p.linkedDirs || [])].filter(Boolean) : [];
-    } catch (_) { return []; }
-  }
-  // ACP edit paths can be absolute (WSL) while git rel is repo-relative — match either.
-  const sameFile = (rel, p) => { const n = String(p || '').replace(/\\/g, '/'); return !!n && (n === rel || n.endsWith('/' + rel)); };
-
-  async function refresh({ followRel } = {}) {
-    if (busy) { queued = true; if (followRel) queuedFollow = followRel; return; }   // coalesce overlapping pokes
-    busy = true;
-    try {
-      const res = await ipcRenderer.invoke(IPC.DIFF_STATUS, { dirs: activeProjectDirs() });
-      if (!res || !res.ok) {
-        files = []; selected = null; selSig = ''; lastCount = 0; applyBadge(); branchEl.textContent = '';
-        if (panelVisible()) { renderList(); showEmpty(res ? res.reason : 'not-git'); }
-        return;
-      }
-      branchEl.textContent = res.branch || '';
-      const prev = files;
-      files = res.files || [];
-      lastCount = files.length; applyBadge();   // badge tracks the count even when the tab isn't showing
-      // Which files changed since the last poll → row flash + follow target.
-      const changedRels = new Set();
-      files.forEach(f => { const p = prev.find(x => x.rel === f.rel); if (!p || p.added !== f.added || p.deleted !== f.deleted || p.status !== f.status) changedRels.add(f.rel); });
-      if (!panelVisible()) return;   // badge updated; skip all editor work while hidden
-      if (!files.length) { selected = null; selSig = ''; renderList(); showEmpty('clean'); return; }
-      // Keep the user's selection; only auto-follow the agent's edited file when unpinned.
-      let target = selected && files.find(f => f.rel === selected.rel);
-      if (!userPinned && followRel) { const ff = files.find(f => sameFile(f.rel, followRel)); if (ff) target = ff; }
-      if (!target) target = files[0];
-      const preserve = !!(selected && target.rel === selected.rel);
-      await selectFile(target, { preserveView: preserve, changedRels });
-    } finally {
-      busy = false;
-      if (queued) { queued = false; const f = queuedFollow; queuedFollow = null; refresh({ followRel: f }); }
-    }
-  }
-
-  // Debounced external trigger — the ACP layer calls window.__diffPoke(editedPath) on
-  // every code-change diff and at turn end, plus a light visible-only fallback poll.
-  function poke(rel) { if (rel) pokeFollow = rel; clearTimeout(pokeTimer); pokeTimer = setTimeout(() => { const f = pokeFollow; pokeFollow = null; refresh({ followRel: f }); }, 350); }
-  function startPoll() { if (!pollTimer) pollTimer = setInterval(() => { if (panelVisible() && !document.hidden) refresh(); }, 2000); }
-  function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
-
-  // Tab decorations (change-count badge + working pulse) — re-applied after renderViewTabs
-  // rebuilds the tab buttons, so they survive tab edits.
-  function diffTabBtn() {
-    const t = tabsConfig.find(x => x.type === 'diff'); if (!t) return null;
-    const id = (window.CSS && CSS.escape) ? CSS.escape(t.id) : t.id;
-    // Changes lives in the ⋯ menu unless it's the open panel — then ⋯ carries its badge.
-    return document.querySelector('.view-tab[data-view="' + id + '"]') || document.getElementById('vt-more');
-  }
-  function applyBadge() {
-    const btn = diffTabBtn(); if (!btn) return;
-    let b = btn.querySelector('.vt-badge');
-    if (!lastCount) { if (b) b.remove(); return; }
-    if (!b) { b = document.createElement('span'); b.className = 'vt-badge'; btn.appendChild(b); }
-    b.textContent = lastCount > 99 ? '99+' : String(lastCount);
-  }
-  function applyWorking() { const btn = diffTabBtn(); if (btn) btn.classList.toggle('diff-working', workCount > 0); }
-
-  window.__diffPoke = poke;
-  window.__diffUnpin = () => { userPinned = false; };
-  window.__diffSetWorking = (on) => { workCount = Math.max(0, workCount + (on ? 1 : -1)); applyWorking(); };
-  window.__diffRefreshTabDeco = () => { applyBadge(); applyWorking(); };
-
-  listEl.addEventListener('click', (e) => {
-    const row = e.target.closest('.diff-file'); if (!row) return;
-    const f = files[+row.dataset.i]; if (f) { userPinned = true; selectFile(f, { preserveView: false }); }   // manual pick pins until next turn
-  });
-  document.getElementById('diff-refresh').addEventListener('click', refresh);
-  sendBtn.addEventListener('click', () => {
-    if (!files.length) { showToast('No changes to review', { duration: 1400 }); return; }
-    const lines = ['───── Review my uncommitted changes ─────'];
-    if (branchEl.textContent) lines.push('Branch: ' + branchEl.textContent, '');
-    files.forEach(f => {
-      const tag = (SM[f.status] || SM.modified).l;
-      const st = (f.added != null || f.deleted != null) ? '  (+' + (f.added || 0) + ' −' + (f.deleted || 0) + ')' : '';
-      lines.push(tag + '  ' + f.rel + st);
-    });
-    const detail = lines.join('\n');
-    const body = 'Walk through these changes and flag anything incorrect, risky, or incomplete.';
-    showToast(routeToActiveSession(detail + '\n\n' + body, { body, detail, label: `Changes · ${files.length} file${files.length === 1 ? '' : 's'}` })
-      ? 'Sent ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' to chat'
-      : 'No active session', { duration: 1500 });
-  });
-
-  window.__onDiffTabActive = () => { refresh(); startPoll(); if (diffEditor) setTimeout(() => diffEditor.layout(), 0); };
-  window.__onDiffTabInactive = () => { stopPoll(); };
-})();
-
-// Composite draw canvas over page screenshot in the renderer (has Canvas API)
 // ── Draw tool panel (overtakes the chat column) ─────────────────
 // The page+annotation composite (built in the draw-composite handler below) is
 // previewed here; on Send the composite is saved + sent with the instruction.
@@ -12190,174 +11920,6 @@ function buildAuditMenu() {
 
   openAuditPromptsModal = function() {
     renderCards();
-    ctl.open();
-  };
-})();
-
-// ── Edit Tabs modal ───────────────────────────────────────────────
-(function initEditTabsModal() {
-  const modal      = document.getElementById('tabs-modal');
-  const listEl     = document.getElementById('tabs-modal-list');
-  const addSel     = document.getElementById('tabs-add-select');
-  enhanceSelect(addSel);   // canonical dropdown
-  const addBtn     = document.getElementById('tabs-add-btn');
-  const urlFields  = document.getElementById('tabs-add-url-fields');
-  const addLabelIn = document.getElementById('tabs-add-label');
-  const addUrlIn   = document.getElementById('tabs-add-url-input');
-  const cancelBtn  = document.getElementById('tabs-modal-cancel');
-  const saveBtn    = document.getElementById('tabs-modal-save');
-  if (!modal) return;
-
-  // Both derived from the TAB_TYPES catalog — see its comment.
-  const BUILTIN_DEFAULTS = Object.fromEntries(BUILTIN_TAB_ORDER.map(t => [t, defaultTabFor(t)]));
-  const BUILTIN_OPTIONS  = BUILTIN_TAB_ORDER.map(t => ({ value: t, label: TAB_TYPES[t].label }));
-
-  const esc = escHtml;
-
-  let draft = [];
-  let dragSrcIdx = -1;
-
-  function updateAddSelect() {
-    const prev = addSel.value;
-    addSel.innerHTML = '';
-    const ph = document.createElement('option');
-    ph.value = ''; ph.textContent = 'Select a Tab';
-    addSel.appendChild(ph);
-    BUILTIN_OPTIONS.forEach(o => {
-      const opt = document.createElement('option');
-      opt.value = o.value;
-      opt.textContent = o.label;
-      addSel.appendChild(opt);
-    });
-    const urlOpt = document.createElement('option');
-    urlOpt.value = 'url'; urlOpt.textContent = 'Custom URL…';
-    addSel.appendChild(urlOpt);
-    if ([...addSel.options].some(o => o.value === prev)) addSel.value = prev;
-    if (addSel.value === 'url') urlFields.classList.add('visible');
-    else urlFields.classList.remove('visible');
-    updateAddBtn();
-  }
-
-  const GRIP_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="16" height="16" fill="currentColor"><circle cx="9" cy="6.75" r="1.25"/><circle cx="14.25" cy="6.75" r="1.25"/><circle cx="3.75" cy="6.75" r="1.25"/><circle cx="9" cy="11.25" r="1.25"/><circle cx="14.25" cy="11.25" r="1.25"/><circle cx="3.75" cy="11.25" r="1.25"/></svg>`;
-
-  function renderList() {
-    listEl.innerHTML = '';
-    draft.forEach((tab, i) => {
-      const row = document.createElement('div');
-      row.className = 'tabs-modal-row';
-      const isUrl = tab.type === 'url';
-      row.innerHTML = `
-        <span class="tabs-modal-drag" title="Drag to reorder">${GRIP_ICON}</span>
-        <span class="tabs-modal-row-icon">${getTabIconHtml(tab)}</span>
-        <span class="tabs-modal-row-label">${esc(tab.label)}</span>
-        ${isUrl
-          ? `<span class="tabs-modal-row-url" title="${esc(tab.url || '')}">${esc(tab.url || '')}</span>`
-          : `<span class="tabs-modal-row-badge">${esc(tab.type)}</span>`}
-        <button class="tabs-modal-remove" title="Remove">${DELETE_ICON_SVG}</button>
-      `;
-      row.draggable = true;
-
-      row.addEventListener('dragstart', e => {
-        dragSrcIdx = i;
-        e.dataTransfer.effectAllowed = 'move';
-        requestAnimationFrame(() => row.classList.add('dragging'));
-      });
-      row.addEventListener('dragend', () => {
-        row.classList.remove('dragging');
-        listEl.querySelectorAll('.drag-over').forEach(r => r.classList.remove('drag-over'));
-      });
-      row.addEventListener('dragover', e => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        listEl.querySelectorAll('.drag-over').forEach(r => r.classList.remove('drag-over'));
-        if (dragSrcIdx !== i) row.classList.add('drag-over');
-      });
-      row.addEventListener('drop', e => {
-        e.preventDefault();
-        if (dragSrcIdx === -1 || dragSrcIdx === i) return;
-        const [moved] = draft.splice(dragSrcIdx, 1);
-        draft.splice(i, 0, moved);
-        dragSrcIdx = -1;
-        renderList();
-      });
-
-      row.querySelector('.tabs-modal-remove').addEventListener('click', () => {
-        draft.splice(i, 1);
-        renderList();
-      });
-
-      listEl.appendChild(row);
-    });
-
-    updateAddSelect();
-  }
-
-  function updateAddBtn() {
-    const ready = addSel.value === 'url'
-      ? !!(addLabelIn.value.trim() && addUrlIn.value.trim())
-      : !!addSel.value;                 // false for the "Select a Tab" placeholder
-    addBtn.disabled = !ready;
-    addBtn.classList.remove('ready');   // static → hover only; no perpetual orange
-  }
-
-  addSel.addEventListener('change', () => {
-    if (addSel.value === 'url') urlFields.classList.add('visible');
-    else urlFields.classList.remove('visible');
-    updateAddBtn();
-  });
-  addLabelIn.addEventListener('input', updateAddBtn);
-  addUrlIn.addEventListener('input', updateAddBtn);
-
-  addBtn.addEventListener('click', () => {
-    const type = addSel.value;
-    if (type === 'url') {
-      const label = addLabelIn.value.trim();
-      let url     = addUrlIn.value.trim();
-      if (!label || !url) return;
-      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-      if (draft.some(t => t.id === 'url:' + url)) return;   // same URL twice → duplicate tab ids
-      draft.push({ id: 'url:' + url, type: 'url', label, url });
-      addLabelIn.value = '';
-      addUrlIn.value   = '';
-    } else {
-      const base = BUILTIN_DEFAULTS[type];
-      // Count alone repeats after delete + re-add (console-3 twice) — bump past collisions.
-      let n = draft.filter(t => t.type === type).length + 1;
-      while (draft.some(t => t.id === (n === 1 ? base.id : `${base.id}-${n}`))) n++;
-      const label = n === 1 ? base.label : `${base.label} ${toRoman(n)}`;
-      const id    = n === 1 ? base.id : `${base.id}-${n}`;
-      draft.push({ id, type, label });
-    }
-    renderList();
-  });
-
-  const ctl = wireModal(modal);
-
-  saveBtn.addEventListener('click', () => {
-    // Destroy removed custom views in main
-    tabsConfig
-      .filter(t => t.type === 'url' && !draft.some(d => d.id === t.id))
-      .forEach(t => ipcRenderer.send(IPC.DESTROY_CUSTOM_VIEW, t.url));
-
-    tabsConfig = draft;
-    localStorage.setItem(LS.tabs, JSON.stringify(tabsConfig));
-    renderViewTabs();
-
-    // If active tab was removed, switch to first available
-    if (tabsConfig.length && !tabsConfig.find(t => t.id === activeViewTabId)) {
-      activateViewTab(tabsConfig[0].id);
-    }
-
-    ctl.close();
-  });
-
-  cancelBtn.addEventListener('click', ctl.close);
-
-  openEditTabsModal = function() {
-    draft = tabsConfig.map(t => ({ ...t }));
-    addLabelIn.value = '';
-    addUrlIn.value   = '';
-    renderList(); // also calls updateAddSelect() → updateAddBtn()
     ctl.open();
   };
 })();
@@ -13206,18 +12768,14 @@ function writeSbMemoryIfLinked(url) {
   if (sbAgentLinkOff()) return Promise.resolve();
   return ipcRenderer.invoke(IPC.STORYBOOK_WRITE_MEMORY, { url }).catch(() => {});
 }
-function sbTabBtn() {
-  const t = tabsConfig.find(x => x.type === 'storybook'); if (!t) return null;
-  const id = (window.CSS && CSS.escape) ? CSS.escape(t.id) : t.id;
-  return document.querySelector('.view-tab[data-view="' + id + '"]');
-}
-// Dot on the Storybook view-tab — mirrors the Changes tab's __diffRefreshTabDeco hook,
-// so the state reads at a glance even when another tab (or the setup view) is active.
+// Dot on the Storybook buttons (address bar + Storybook bar) while this Storybook is hidden
+// from agents, so the state reads at a glance from the Browser too.
 function updateSbTabDot() {
-  const btn = sbTabBtn(); if (!btn) return;
-  let d = btn.querySelector('.vt-dot');
-  if (!sbAgentLinkOff()) { if (d) d.remove(); return; }
-  if (!d) { d = document.createElement('span'); d.className = 'vt-dot'; d.title = 'Hidden from agents'; btn.appendChild(d); }
+  document.querySelectorAll('.btn-storybook').forEach(btn => {
+    let d = btn.querySelector('.vt-dot');
+    if (!sbAgentLinkOff()) { if (d) d.remove(); return; }
+    if (!d) { d = document.createElement('span'); d.className = 'vt-dot'; btn.appendChild(d); }
+  });
 }
 window.__sbRefreshTabDeco = updateSbTabDot;
 function paintSbAiLink() {
@@ -13359,7 +12917,6 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     try { localStorage.setItem(LS.projectDir, entry.rootDir); } catch (_) {}   // keep legacy key in sync
     updateChip();
     if (typeof onProjectChanged === 'function') onProjectChanged();   // swap the visible session tabs to this project
-    if (window.__diffPoke) window.__diffPoke();   // Changes follows the active project
     if (window.__slidersProjectChanged) window.__slidersProjectChanged();   // pinned Sliders panel follows too
     if (switching) switchProjectServers(leaving, entry.id);   // servers + Storybook follow the project
     applyChatFirst();   // a new project opens chat-only until it has something to show
@@ -13491,13 +13048,10 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       // Linking a parent folder supersedes any links nested inside it.
       p.linkedDirs = (p.linkedDirs || []).filter(d => !dirIn(d, clean)).concat(clean);
     });
-    if (window.__diffPoke) window.__diffPoke();   // a linked repo's changes show in Changes
   }
   function unlinkDir(projectId, dir) {
     updateProject(projectId, p => { p.linkedDirs = (p.linkedDirs || []).filter(d => pNorm(d) !== pNorm(dir)); });
-    if (window.__diffPoke) window.__diffPoke();
   }
-  window.__activateProjectDir = (dir) => activateProject(dir);
 
   async function adoptForeignServers(project) {
     if (!project || !project.rootDir) return;
@@ -14825,7 +14379,8 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     }
     document.getElementById('mc-import')?.addEventListener('click', importProject);
     document.getElementById('mc-create')?.addEventListener('click', createNewProject);
-    document.getElementById('btn-new-project')?.addEventListener('click', createNewProject);   // same flow from the views bar
+    // #btn-new-project opens the add menu (project-tabs.js); its "Create new project" item calls this.
+    window.__createNewProject = createNewProject;
     ipcRenderer.on(IPC.OPEN_BUNDLE_FILE, (_, { path: p } = {}) => { if (p) importProjectFromPath(p); });   // .cathode double-clicked in the OS
     document.getElementById('mc-open')?.addEventListener('click', async () => {
       const dir = await ipcRenderer.invoke(IPC.SHOW_FOLDER_DIALOG);
@@ -14852,7 +14407,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     activate: (id) => activateProjectById(id),
     pauseProject: (p) => pauseProjectServers(p),
     sessionsOf: (pid) => [...sessions.values()].filter(s => s.projectId === pid),
-    newProject: () => document.getElementById('btn-new-project')?.click(),
+    newProject: () => window.__createNewProject?.(),
     openMissionControl: () => document.getElementById('btn-mission')?.click(),
   });
   if (projectTabs) projectTabs.opened(getActiveId());
@@ -15735,231 +15290,6 @@ let openOnboarding = null;
   if (!localStorage.getItem(LS.onboarded)) {
     setTimeout(() => openOnboarding(), 400);
   }
-})();
-
-// ── Code tab (Monaco read-only project viewer) ────────────────────
-(function initCodeTab() {
-  const emptyEl    = document.getElementById('code-empty');
-  const mainEl     = document.getElementById('code-main');
-  const treeEl     = document.getElementById('code-tree');
-  const rootNameEl = document.getElementById('code-root-name');
-  const pathEl     = document.getElementById('code-file-path');
-  const welcomeEl  = document.getElementById('code-welcome');
-  const editorEl   = document.getElementById('code-editor');
-  const openBtn    = document.getElementById('code-open-folder');
-  const refreshBtn = document.getElementById('code-refresh');
-  const changeBtn  = document.getElementById('code-change-folder');
-  if (!treeEl) return;
-
-  let projectDir = '', monaco = null, editor = null, currentModel = null;
-  let activeFileEl = null, firstActivation = true;
-  let openRel = null, openName = null, openMtime = 0;
-  const expanded = new Set();    // rel paths of expanded dirs (preserved across refreshes)
-  const dirMtimes = new Map();   // rel dir -> last-seen mtimeMs (structural-change baseline)
-  let pollTimer = null, polling = false, flashTimer = null;
-  const updatedEl = document.getElementById('code-updated');
-
-  const basename = baseName;   // shared module-level helper (was a byte-identical duplicate)
-
-  const FOLDER = `<svg class="code-ico" viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 5.25c0-.69.56-1.25 1.25-1.25h2.4c.4 0 .78.19 1.02.51l.66.88h5.92c.69 0 1.25.56 1.25 1.25v6.36c0 .69-.56 1.25-1.25 1.25H4c-.69 0-1.25-.56-1.25-1.25V5.25Z"/></svg>`;
-  const FILE = `<svg class="code-ico" viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.25 1.75H5c-.69 0-1.25.56-1.25 1.25v12c0 .69.56 1.25 1.25 1.25h8c.69 0 1.25-.56 1.25-1.25V5.75l-4-4Z"/><path d="M10 1.9V6h4.1"/></svg>`;
-
-  function loadMonaco() {
-    return new Promise(resolve => {
-      if (monaco) return resolve(monaco);
-      if (!window.__amdRequire) return resolve(null);
-      // onError (3rd arg): a failed 'vs/' asset load must resolve(null) rather than
-      // hang the Promise forever — Code Viewer callers already handle a null editor.
-      window.__amdRequire(['vs/editor/editor.main'], () => { monaco = window.monaco; resolve(monaco); }, () => resolve(null));
-    });
-  }
-  async function ensureEditor() {
-    await loadMonaco();
-    if (!monaco) return null;
-    if (!editor) {
-      editor = monaco.editor.create(editorEl, {
-        value: '', language: 'plaintext', readOnly: true, theme: 'vs-dark',
-        automaticLayout: true, fontSize: 12.5, lineHeight: 18,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-        minimap: { enabled: true }, scrollBeyondLastLine: false, renderWhitespace: 'none',
-      });
-    }
-    return editor;
-  }
-
-  function markActive(el) {
-    if (activeFileEl) activeFileEl.classList.remove('active');
-    activeFileEl = el; if (el) el.classList.add('active');
-  }
-  function showMessage(rel, msg) {
-    pathEl.textContent = rel || 'No file selected';
-    welcomeEl.querySelector('span').textContent = msg;
-    welcomeEl.style.display = 'flex';
-    editorEl.style.display = 'none';
-  }
-
-  function flashUpdated() {
-    if (!updatedEl) return;
-    updatedEl.classList.add('show');
-    clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => updatedEl.classList.remove('show'), 1400);
-  }
-
-  async function showFile(rel, name, el) {
-    markActive(el);
-    openRel = rel; openName = name; openMtime = 0;
-    pathEl.textContent = rel;
-    const res = await ipcRenderer.invoke(IPC.CODE_READ, { rel }).catch(() => null);
-    if (!res || res.error)  { openRel = null; return showMessage(rel, res?.error || 'Could not open file'); }
-    if (res.tooLarge)       { openRel = null; return showMessage(rel, 'File too large to preview (over 2 MB)'); }
-    if (res.binary)         { openRel = null; return showMessage(rel, 'Binary file — preview unavailable'); }
-    openMtime = res.mtimeMs || 0;
-    welcomeEl.style.display = 'none';
-    editorEl.style.display = 'block';
-    const ed = await ensureEditor();
-    if (ed) {
-      const old = currentModel;
-      currentModel = monaco.editor.createModel(res.content, langFor(name));
-      ed.setModel(currentModel);
-      ed.setScrollPosition({ scrollTop: 0 });
-      if (old) old.dispose();
-      requestAnimationFrame(() => ed.layout());
-    }
-  }
-
-  // Re-read the open file in place when it changes on disk, preserving scroll/cursor.
-  async function reloadOpenFile() {
-    if (!openRel || !editor || !monaco) return;
-    const rel = openRel;
-    const res = await ipcRenderer.invoke(IPC.CODE_READ, { rel }).catch(() => null);
-    if (rel !== openRel) return;   // user switched files mid-read
-    if (!res || res.error) { showMessage(rel, res?.error || 'File no longer available'); openRel = null; return; }
-    if (res.binary || res.tooLarge) return;
-    openMtime = res.mtimeMs || openMtime;
-    const view = editor.saveViewState();
-    const lang = currentModel ? currentModel.getLanguageId() : langFor(openName);
-    const old = currentModel;
-    currentModel = monaco.editor.createModel(res.content, lang);
-    editor.setModel(currentModel);
-    if (view) editor.restoreViewState(view);
-    if (old) old.dispose();
-    flashUpdated();
-  }
-
-  async function buildLevel(parentEl, rel, depth) {
-    const res = await ipcRenderer.invoke(IPC.CODE_LIST, { rel }).catch(() => null);
-    const entries = (res && res.entries) || [];
-    for (const entry of entries) {
-      const childRel = rel ? rel + '/' + entry.name : entry.name;
-      const isDir = entry.type === 'dir';
-      const row = document.createElement('div');
-      row.className = 'code-row code-' + entry.type + (entry.ignored ? ' code-ignored' : '');
-      row.style.paddingLeft = (8 + depth * 13) + 'px';
-      row.innerHTML = (isDir ? `<span class="code-chev"><span class="ui-chev"></span></span>${FOLDER}`
-                             : `<span class="code-chev"></span>${FILE}`)
-                    + `<span class="code-row-name"></span>`;
-      row.querySelector('.code-row-name').textContent = entry.name;
-      parentEl.appendChild(row);
-      if (isDir) {
-        const kids = document.createElement('div');
-        kids.className = 'code-children';
-        kids.style.display = 'none';
-        parentEl.appendChild(kids);
-        let loaded = false;
-        const setOpen = async (open) => {
-          if (open) {
-            row.classList.add('expanded'); kids.style.display = 'block'; expanded.add(childRel);
-            if (!loaded) { loaded = true; await buildLevel(kids, childRel, depth + 1); }
-          } else {
-            row.classList.remove('expanded'); kids.style.display = 'none'; expanded.delete(childRel);
-          }
-        };
-        row.addEventListener('click', () => setOpen(kids.style.display === 'none'));
-        if (expanded.has(childRel)) await setOpen(true);   // restore expansion on rebuild
-      } else {
-        row.addEventListener('click', () => showFile(childRel, entry.name, row));
-        if (openRel === childRel) markActive(row);
-      }
-    }
-  }
-
-  // Rebuild the tree, preserving expansion state and tree scroll position.
-  async function buildTree() {
-    const scrollTop = treeEl.scrollTop;
-    treeEl.innerHTML = '';
-    await buildLevel(treeEl, '', 0);
-    if (!treeEl.children.length) treeEl.innerHTML = '<div class="code-tree-note">Empty folder</div>';
-    treeEl.scrollTop = scrollTop;
-  }
-
-  // ── Live reload: poll mtimes of the open file + expanded dirs ──────
-  // Polling (not fs.watch) because the agent edits inside WSL, and Windows
-  // file-change events don't fire for the \\wsl.localhost share. stat() over
-  // the share always reports current mtimes, so this stays reliable.
-  async function poll() {
-    if (polling || !projectDir || document.hidden) return;
-    polling = true;
-    try {
-      const dirs = ['', ...expanded];
-      const relAtPoll = openRel;   // snapshot: the user can switch files during the await
-      const paths = relAtPoll ? [...dirs, relAtPoll] : dirs;
-      const res = await ipcRenderer.invoke(IPC.CODE_POLL, { paths });
-      if (!res) return;
-      // Open file: content edits bump the file's own mtime. Only act if the
-      // open file is still the one this poll asked about.
-      if (relAtPoll && relAtPoll === openRel) {
-        const m = res[relAtPoll];
-        if (m == null) { showMessage(relAtPoll, 'File no longer available'); openRel = null; }
-        else if (openMtime && m !== openMtime) { await reloadOpenFile(); }
-        else if (!openMtime) openMtime = m;
-      }
-      // Tree: create/delete/rename bumps the parent dir's mtime.
-      let dirty = false;
-      for (const d of dirs) {
-        const m = res[d];
-        if (m == null) { expanded.delete(d); dirMtimes.delete(d); dirty = true; continue; }
-        const prev = dirMtimes.get(d);
-        if (prev !== undefined && prev !== m) dirty = true;
-        dirMtimes.set(d, m);
-      }
-      if (dirty) await buildTree();
-    } catch (_) {} finally { polling = false; }
-  }
-  function startPoll() { if (!pollTimer) pollTimer = setInterval(poll, 1200); }
-  function stopPoll()  { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
-
-  async function refresh() {
-    projectDir = (await ipcRenderer.invoke(IPC.GET_PROJECT_DIR).catch(() => null)) || '';
-    if (!projectDir) {
-      const saved = localStorage.getItem(LS.projectDir);
-      if (saved) { ipcRenderer.send(IPC.SET_PROJECT_DIR, { dir: saved }); projectDir = saved; }
-    }
-    if (!projectDir) { stopPoll(); emptyEl.style.display = 'flex'; mainEl.style.display = 'none'; return; }
-    emptyEl.style.display = 'none';
-    mainEl.style.display = 'flex';
-    rootNameEl.textContent = basename(projectDir);
-    rootNameEl.title = projectDir;
-    expanded.clear(); dirMtimes.clear();
-    openRel = null; openName = null; openMtime = 0;
-    showMessage('', 'Select a file to view it');
-    await buildTree();
-    startPoll();
-  }
-
-  async function pickFolder() {
-    const dir = await ipcRenderer.invoke(IPC.PICK_PROJECT_DIR).catch(() => null);
-    if (dir) { localStorage.setItem(LS.projectDir, dir); await refresh(); }
-  }
-
-  openBtn?.addEventListener('click', pickFolder);
-  changeBtn?.addEventListener('click', pickFolder);
-  refreshBtn?.addEventListener('click', () => { if (projectDir) buildTree(); });
-
-  window.__onCodeTabActive = function () {
-    if (firstActivation || !projectDir) { firstActivation = false; refresh(); }
-    else { if (editor) requestAnimationFrame(() => editor.layout()); startPoll(); }
-  };
-  window.__onCodeTabInactive = function () { stopPoll(); };
 })();
 
 // ── Ready ─────────────────────────────────────────────────────────

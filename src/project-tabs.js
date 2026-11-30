@@ -26,14 +26,12 @@ const STATE_LABEL = {
 };
 
 const ICON_CLOSE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>';
-const ICON_ADD   = '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M9 4v10M4 9h10"/></svg>';
-const ICON_CHEV  = '<svg viewBox="0 0 18 18" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4.5,7 9,11.5 13.5,7"/></svg>';
 
 function init(api) {
   const strip   = document.getElementById('project-tabs');
-  const addBtn  = document.getElementById('pt-add');
+  // The round + beside Mission Control opens the add menu (Create new project / reopen one).
+  const addBtn  = document.getElementById('btn-new-project');
   if (!strip || !addBtn) return null;
-  addBtn.innerHTML = ICON_ADD + '<span class="pt-add-chev">' + ICON_CHEV + '</span>';
 
   // ── open-tab list ───────────────────────────────────────────────
   function readOpen() {

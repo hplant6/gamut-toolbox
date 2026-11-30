@@ -125,9 +125,6 @@ const IPC = Object.freeze({
   CLIPBOARD_READ: 'clipboard-read',
   CLIPBOARD_WRITE: 'clipboard-write',
   CLOSE_INLINE_POPUP: 'close-inline-popup',
-  CODE_LIST: 'code-list',
-  CODE_POLL: 'code-poll',
-  CODE_READ: 'code-read',
   CONSOLE_CLEAR: 'console-clear',
   CONSOLE_ENTRY: 'console-entry',
   CONSOLE_GET: 'console-get',
@@ -141,8 +138,6 @@ const IPC = Object.freeze({
   DEVTOOLS_CLOSED: 'devtools-closed',
   DEVTOOLS_LAYOUT: 'devtools-layout',
   DEVTOOLS_OPENED: 'devtools-opened',
-  DIFF_FILE: 'diff-file',
-  DIFF_STATUS: 'diff-status',
   DRAW_CANCEL: 'draw-cancel',
   DRAW_COMPOSITE: 'draw-composite',
   DRAW_COMPOSITE_DONE: 'draw-composite-done',
@@ -236,7 +231,6 @@ const IPC = Object.freeze({
   SHOW_FOLDER_DIALOG: 'show-folder-dialog',
   SHOW_SB_BAR_MENU: 'show-sb-bar-menu',
   SHOW_SETTINGS_MENU: 'show-settings-menu',
-  SHOW_TABS_CONTEXT_MENU: 'show-tabs-context-menu',
   VOICE_INFO: 'voice-info',                         // invoke → { state: missing|downloading|ready|error, engine }
   VOICE_PREPARE: 'voice-prepare',                   // invoke → download the voice model (progress on VOICE_STATUS)
   VOICE_SYNTH: 'voice-synth',                       // invoke { text, sid, speed } → { file } | { error }
@@ -246,8 +240,7 @@ const IPC = Object.freeze({
   VOICE_SUMMARIZE: 'voice-summarize',               // invoke { kind: speak|announce, reply, steps, backend, apiKey } → { text, via }
   VOICE_WARM: 'voice-warm',                         // voice mode opening: load the ears + the local summary model
   VOICE_MIC_ACCESS: 'voice-mic-access',             // invoke → true when the OS lets us use the microphone (macOS asks)
-  SHOW_PANELS_MENU: 'show-panels-menu',             // ⋯ in the app bar → native menu of right-panel views (Changes, Figma, …)
-  PANELS_MENU_ACTION: 'panels-menu-action',         // main → renderer: the item picked in the ⋯ menu
+  LOOPS_SUMMARY: 'loops-summary',                   // invoke → { up, total, you } from Loopdeck, for the Loops pill's badge
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)
   SHOW_PROJECT_TAB_MENU: 'show-project-tab-menu',   // right-click a project tab → native menu (close / close others)
   PROJECT_TAB_ACTION: 'project-tab-action',         // main → renderer: the item picked in either menu
