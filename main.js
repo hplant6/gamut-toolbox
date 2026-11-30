@@ -3667,7 +3667,57 @@ function gamutIdFor(claudeId) {
   return null;
 }
 
+// Gamut's desk for the phone: the renderer reports project + servers; we add which servers
+// answer on their port, and folders as Claude sees them (WSL paths on Windows).
+let companionDeskState = null;
+ipcMain.on(IPC.COMPANION_DESK, (_, d) => {
+  const changed = JSON.stringify(d) !== JSON.stringify(companionDeskState);
+  companionDeskState = d || null;
+  if (changed) companionRefresh();
+});
+const agentPath = (dir) => (dir && IS_WIN_HOST ? platform.toWslPath(dir) : dir || '');
+async function companionDesk() {
+  const d = companionDeskState;
+  if (!d) return null;
+  const servers = await Promise.all((d.servers || []).map(async s => ({ ...s, up: s.port ? await probePort(s.port) : false })));
+  return {
+    project: d.project ? { ...d.project, dir: agentPath(d.project.dir) } : null,
+    servers,
+    projects: (d.projects || []).map(p => ({ ...p, dir: agentPath(p.dir) })),
+  };
+}
+
+// A new chat from the phone: the renderer opens the tab, we wait for its Claude session
+// (the phone opens it by that id), then send the first message, if any.
+const companionStarts = new Map();   // token → resolve
+ipcMain.on(IPC.COMPANION_STARTED, (_, { token, id, error } = {}) => {
+  const done = companionStarts.get(token);
+  if (done) { companionStarts.delete(token); done({ id, error }); }
+});
+async function companionStart({ project, prompt }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "Gamut's window isn't open." };
+  const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const opened = await new Promise(resolve => {
+    companionStarts.set(token, resolve);
+    uiSend(IPC.COMPANION_START, { token, project });
+    setTimeout(() => { if (companionStarts.delete(token)) resolve({ error: "Gamut didn't open the chat." }); }, 10000);
+  });
+  if (opened.id == null) return { ok: false, error: opened.error || "Gamut didn't open the chat." };
+  const end = Date.now() + 45000;
+  while (Date.now() < end) {
+    const e = acpSessions.get(opened.id);
+    if (e && e.sessionId) {
+      if (prompt) uiSend(IPC.COMPANION_ROUTE, { id: opened.id, text: prompt });
+      companionRefresh();
+      return { ok: true, session: e.sessionId };
+    }
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return { ok: false, error: "The chat opened in Gamut, but Claude didn't start in time." };
+}
+
 async function companionCommand({ kind, data = {} }) {
+  if (kind === 'start') return companionStart({ project: data.project, prompt: String(data.prompt || '').trim() });
   const id = gamutIdFor(data.session);
   const s = id && acpSessions.get(id);
   if (!s) return { ok: false, error: 'That chat is no longer open in Gamut.' };
@@ -3708,6 +3758,7 @@ function startCompanion() {
     getSessions: () => [...acpSessions.values()]
       .filter(e => e.agent === 'claude' && e.sessionId)
       .map(e => ({ id: e.sessionId, cwd: e.cwd || '' })),
+    getDesk: companionDesk,
     onCommand: companionCommand,
     log: (...a) => console.log('[companion]', ...a),
   });

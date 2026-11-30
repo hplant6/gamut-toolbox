@@ -10828,6 +10828,41 @@ ipcRenderer.on(IPC.COMPANION_ROUTE, (_, { id, text } = {}) => {
   if (id && text) routeToSession(id, text);
 });
 
+// The phone starts a chat here: a new Claude tab in that project. In another project it
+// opens quietly (you stay on what you're looking at; it's there when you switch).
+ipcRenderer.on(IPC.COMPANION_START, (_, { token, project } = {}) => {
+  let id = null, error = null;
+  try {
+    const projects = JSON.parse(localStorage.getItem(LS.projects) || '[]');
+    const pid = project || currentProjectId();
+    if (project && !projects.some(p => p.id === project)) error = "That project isn't in Gamut any more.";
+    else {
+      const was = activeId;
+      id = createSession(nextClaudeName(), 'claude', true, false, undefined, pid);
+      if (pid !== currentProjectId() && was != null && sessions.has(was)) switchSession(was);
+      renderPtyTabs();
+    }
+  } catch (e) { error = e.message || String(e); }
+  ipcRenderer.send(IPC.COMPANION_STARTED, { token, id, error });
+});
+
+// What the phone's desktop card shows of Gamut: the active project, its servers, and the
+// projects you can start a chat in. Sent on project switches and every 20s.
+function companionDesk() {
+  try {
+    const projects = JSON.parse(localStorage.getItem(LS.projects) || '[]');
+    const active = projects.find(p => p.id === currentProjectId());
+    ipcRenderer.send(IPC.COMPANION_DESK, {
+      project: active ? { id: active.id, name: active.name || '', dir: active.rootDir || '', branch: active.branch || '' } : null,
+      servers: ((active && active.servers) || []).map(s => ({ name: s.role === 'storybook' ? 'Storybook' : (s.name || 'server'), role: s.role || '', port: s.port || null })),
+      projects: projects.slice().sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0)).slice(0, 20)
+        .map(p => ({ id: p.id, name: p.name || '', dir: p.rootDir || '' })),
+    });
+  } catch (_) {}
+}
+setInterval(companionDesk, 20000);
+setTimeout(companionDesk, 3000);
+
 // Route pick/screenshot output to the active session
 ipcRenderer.on(IPC.PICK_SEND_TO_SESSION, (_, message) => {
   // Structured payload { text, body, detail, label } → agent gets full `text`,
@@ -13179,6 +13214,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     if (window.__diffPoke) window.__diffPoke();   // Changes follows the active project
     if (window.__slidersProjectChanged) window.__slidersProjectChanged();   // pinned Sliders panel follows too
     if (switching) switchProjectServers(leaving, entry.id);   // servers + Storybook follow the project
+    companionDesk();   // the phone's desktop card follows too
     applyChatFirst();   // a new project opens chat-only until it has something to show
   }
 
