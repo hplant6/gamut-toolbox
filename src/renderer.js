@@ -10846,6 +10846,28 @@ ipcRenderer.on(IPC.COMPANION_START, (_, { token, project } = {}) => {
   ipcRenderer.send(IPC.COMPANION_STARTED, { token, id, error });
 });
 
+// The phone's controls: switch project, bring a chat's tab to the front, run a server.
+ipcRenderer.on(IPC.COMPANION_CTL, async (_, { token, action, args = {} } = {}) => {
+  let res;
+  try {
+    const ctl = window.__companionCtl;
+    if (action === 'focus') {
+      const s = sessions.get(args.id);
+      if (!s) res = { ok: false, error: "That chat isn't open in Gamut any more." };
+      else {
+        if (s.projectId && s.projectId !== currentProjectId()) ctl.switchProject(s.projectId);
+        switchSession(args.id);
+        renderPtyTabs();
+        res = { ok: true };
+      }
+    } else if (action === 'switch') res = ctl.switchProject(args.project);
+    else if (action === 'server') res = await ctl.server(args.server, args.op);
+    else res = { ok: false, error: `Gamut can't do '${action}' from the phone.` };
+  } catch (e) { res = { ok: false, error: e.message || String(e) }; }
+  ipcRenderer.send(IPC.COMPANION_CTL_DONE, { token, ...res });
+  companionDesk();
+});
+
 // What the phone's desktop card shows of Gamut: the active project, its servers, and the
 // projects you can start a chat in. Sent on project switches and every 20s.
 function companionDesk() {
@@ -10854,7 +10876,7 @@ function companionDesk() {
     const active = projects.find(p => p.id === currentProjectId());
     ipcRenderer.send(IPC.COMPANION_DESK, {
       project: active ? { id: active.id, name: active.name || '', dir: active.rootDir || '', branch: active.branch || '' } : null,
-      servers: ((active && active.servers) || []).map(s => ({ name: s.role === 'storybook' ? 'Storybook' : (s.name || 'server'), role: s.role || '', port: s.port || null })),
+      servers: ((active && active.servers) || []).map(s => ({ id: s.id, name: s.role === 'storybook' ? 'Storybook' : (s.name || 'server'), role: s.role || '', port: s.port || null })),
       projects: projects.slice().sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0)).slice(0, 20)
         .map(p => ({ id: p.id, name: p.name || '', dir: p.rootDir || '' })),
     });
@@ -13325,6 +13347,38 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     if (window.__diffPoke) window.__diffPoke();
   }
   window.__activateProjectDir = (dir) => activateProject(dir);
+  // The Companion phone app's controls: switch the project, run one of its servers.
+  window.__companionCtl = {
+    switchProject(id) {
+      if (!getProject(id)) return { ok: false, error: "That project isn't in Gamut any more." };
+      if (getActiveId() !== id) activateProjectById(id);
+      return { ok: true };
+    },
+    async server(serverId, op) {
+      const p = activeProject();
+      const s = p && (p.servers || []).find(x => x.id === serverId);
+      if (!s) return { ok: false, error: "That server isn't in the open project any more." };
+      if (op === 'stop') {
+        // like a project switch's pause: stop ours, and free the port if someone else started it
+        const r = await ipcRenderer.invoke(IPC.SERVER_STOP, { id: s.id, cluster: s.cluster }).catch(() => null);
+        if (!(r && r.stopped) && s.port) {
+          let running = {};
+          try { ({ running } = await ipcRenderer.invoke(IPC.SERVER_STATUS, { ports: [s.port] })); } catch (_) {}
+          if (running[s.port]) await ipcRenderer.invoke(IPC.SERVER_KILL_PORT, { port: s.port }).catch(() => {});
+        }
+        updateServer(p.id, s.id, { paused: true });
+        return { ok: true };
+      }
+      if (op !== 'start' && op !== 'restart') return { ok: false, error: `Unknown server action '${op}'.` };
+      if (!s.cmd && !s.docker && !s.cluster) return { ok: false, error: `${s.name || 'That server'} has no start command.` };
+      const r = await ipcRenderer.invoke(op === 'restart' ? IPC.SERVER_RESTART : IPC.SERVER_START, serverStartArg(p, s))
+        .catch(e => ({ ok: false, error: e.message || String(e) }));
+      if (r && r.ok === false) return { ok: false, error: r.error || `${s.name || 'The server'} didn't start.` };
+      if (r && r.port && r.port !== s.port) updateServer(p.id, s.id, { port: r.port });
+      updateServer(p.id, s.id, { paused: false });
+      return { ok: true };
+    },
+  };
 
   async function adoptForeignServers(project) {
     if (!project || !project.rootDir) return;

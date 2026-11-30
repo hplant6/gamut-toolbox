@@ -3716,7 +3716,41 @@ async function companionStart({ project, prompt }) {
   return { ok: false, error: "The chat opened in Gamut, but Claude didn't start in time." };
 }
 
+// The phone's controls, run by the renderer (it owns projects, tabs and server defs).
+const companionCtls = new Map();   // token → resolve
+ipcMain.on(IPC.COMPANION_CTL_DONE, (_, { token, ...res } = {}) => {
+  const done = companionCtls.get(token);
+  if (done) { companionCtls.delete(token); done(res); }
+});
+function companionCtl(action, args, timeoutMs = 60000) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve({ ok: false, error: "Gamut's window isn't open." });
+  const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise(resolve => {
+    companionCtls.set(token, resolve);
+    uiSend(IPC.COMPANION_CTL, { token, action, args });
+    setTimeout(() => { if (companionCtls.delete(token)) resolve({ ok: false, error: "Gamut didn't answer in time." }); }, timeoutMs);
+  });
+}
+async function companionControl(d) {
+  let res;
+  if (d.action === 'focus') {
+    const id = gamutIdFor(d.target);
+    if (id == null) return { ok: false, error: "That chat isn't open in Gamut any more." };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show(); mainWindow.focus();
+    }
+    res = await companionCtl('focus', { id });
+  } else if (d.action === 'switch') res = await companionCtl('switch', { project: d.project });
+  else if (d.action === 'server') res = await companionCtl('server', { server: d.server, op: d.op });
+  else return { ok: false, error: `Gamut can't do '${d.action}' from the phone.` };
+  // servers take a moment to come up or go down: tell the phone again once they have
+  for (const ms of [2500, 8000, 20000]) setTimeout(companionRefresh, ms);
+  return { ok: !!(res && res.ok), error: (res && res.error) || null };
+}
+
 async function companionCommand({ kind, data = {} }) {
+  if (kind === 'control') return companionControl(data);
   if (kind === 'start') return companionStart({ project: data.project, prompt: String(data.prompt || '').trim() });
   const id = gamutIdFor(data.session);
   const s = id && acpSessions.get(id);
