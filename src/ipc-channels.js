@@ -237,6 +237,11 @@ const IPC = Object.freeze({
   SHOW_SB_BAR_MENU: 'show-sb-bar-menu',
   SHOW_SETTINGS_MENU: 'show-settings-menu',
   SHOW_TABS_CONTEXT_MENU: 'show-tabs-context-menu',
+  VOICE_INFO: 'voice-info',                         // invoke → { state: missing|downloading|ready|error, engine }
+  VOICE_PREPARE: 'voice-prepare',                   // invoke → download the voice model (progress on VOICE_STATUS)
+  VOICE_SYNTH: 'voice-synth',                       // invoke { text, sid, speed } → { file } | { error }
+  VOICE_RELEASE: 'voice-release',                   // a WAV finished playing → main deletes it
+  VOICE_STATUS: 'voice-status',                     // main → renderer: model download / engine state
   SHOW_PANELS_MENU: 'show-panels-menu',             // ⋯ in the app bar → native menu of right-panel views (Changes, Figma, …)
   PANELS_MENU_ACTION: 'panels-menu-action',         // main → renderer: the item picked in the ⋯ menu
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)

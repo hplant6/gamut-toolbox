@@ -1623,6 +1623,46 @@
     </div>
   </div>
 
+  <!-- Voice (src/voice/voice.js) — spoken updates from your chats -->
+  <div id="voice-modal" class="modal-backdrop">
+    <div class="modal-box ua-box">
+      <button id="voice-close" class="mcp-modal-close" title="Close" aria-label="Close">✕</button>
+      <div class="ua-title">Voice</div>
+      <p class="ua-sub">Hear a short spoken summary when a chat finishes, needs your approval, or hits an error. Everything is spoken on this computer.</p>
+
+      <div class="ua-panel">
+        <div class="ua-panel-head">
+          <span class="ua-panel-title">Spoken updates</span>
+          <button id="voice-enabled" class="vt-switch" role="switch" aria-checked="false" title="Turn spoken updates on or off"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button>
+        </div>
+        <p class="ua-panel-desc" id="voice-engine-desc">Checking the voice…</p>
+        <div id="voice-download" hidden>
+          <div class="upd-progress"><div class="upd-progress-fill" id="voice-download-bar"></div></div>
+          <div class="upd-status" id="voice-download-status"></div>
+        </div>
+      </div>
+
+      <div class="ua-panel">
+        <div class="ua-field ua-field-first">
+          <label class="ua-flabel" for="voice-default">Default voice</label>
+          <select id="voice-default" class="ua-select"></select>
+        </div>
+        <div class="ua-field">
+          <label class="ua-flabel" for="voice-volume">Volume</label>
+          <input id="voice-volume" type="range" min="0" max="100" step="5" value="90" class="ua-slider voice-slider"/>
+        </div>
+        <div class="ua-field">
+          <label class="ua-flabel" for="voice-speed">Speed</label>
+          <input id="voice-speed" type="range" min="80" max="140" step="5" value="105" class="ua-slider voice-slider"/>
+        </div>
+        <div class="ua-actions voice-actions">
+          <button id="voice-test" class="ua-perform" type="button">Test voice</button>
+        </div>
+        <p class="ua-status" id="voice-status"></p>
+      </div>
+    </div>
+  </div>
+
   <div id="budget-modal" class="modal-backdrop">
     <div class="modal-box ua-box">
       <button id="budget-close" class="mcp-modal-close" title="Close" aria-label="Close">✕</button>

@@ -2110,6 +2110,16 @@ ipcMain.on(IPC.STORYBOOK_SETUP_OPEN, (_, open) => { sbSetupOpen = !!open; reposi
 
 app.on('before-quit', stopAllStorybook);
 
+// ── Voice (src/voice/) ─────────────────────────────────────────────
+// Synthesis only; the renderer decides what to say and plays it.
+const tts = require('./src/voice/tts');
+tts.init({ statusListener: (s) => uiSend(IPC.VOICE_STATUS, s) });
+ipcMain.handle(IPC.VOICE_INFO, () => tts.info());
+ipcMain.handle(IPC.VOICE_PREPARE, async () => { try { await tts.prepare(); return { ok: true }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } });
+ipcMain.handle(IPC.VOICE_SYNTH, async (_, req = {}) => { try { return { file: await tts.synth(req) }; } catch (e) { return { error: String((e && e.message) || e) }; } });
+ipcMain.on(IPC.VOICE_RELEASE, (_, file) => tts.release(file));
+app.on('before-quit', () => tts.shutdown());
+
 // ── Storybook agent-memory files ──────────────────────────────────
 // Write a clearly-delimited managed block into each model's memory file
 // (CLAUDE.md / AGENTS.md) so every tool natively picks up the
@@ -4985,6 +4995,7 @@ ipcMain.on(IPC.SHOW_SETTINGS_MENU, (_, pos) => {
     { label: 'Chat Font Size…',    click: act('chat-font') },
     { label: 'Edit Tabs',          click: act('edit-tabs') },
     { label: 'Keyboard Shortcuts', click: act('keyboard-shortcuts') },
+    { label: 'Voice…',             click: act('voice') },
     { label: 'New Window',         click: act('new-window') },
     { type: 'separator' },
     { label: 'SYSTEM & SUPPORT', enabled: false },

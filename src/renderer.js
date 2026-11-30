@@ -3297,6 +3297,9 @@ function enhanceSelect(sel) {
 }
 document.querySelectorAll('select.modal-input').forEach(enhanceSelect);
 
+// Spoken updates (src/voice/). window.__voice.say() is the hook for turn summaries and alerts.
+window.__voice = require('./voice/voice').init({ wireModal, enhanceSelect, showToast });
+
 // Shared tool-panel footer: drag any .tp-resize handle to size its .tp-foot
 // textarea (up → taller). One wiring for every menu that uses the shared footer.
 document.querySelectorAll('.tp-resize').forEach(handle => {
@@ -5154,6 +5157,7 @@ ipcRenderer.on(IPC.SETTINGS_ACTION, (_, action) => {
     case 'claude-md':     openClaudeMdModal();       break;
     case 'audit-prompts': openAuditPromptsModal?.(); break;
     case 'edit-tabs':     openEditTabsModal?.();     break;
+    case 'voice':         window.__voice?.openSettings(); break;
     case 'mcp-tools':          openMcpToolsModal?.();          break;
     case 'keyboard-shortcuts': openKeyboardShortcutsModal?.(); break;
     case 'edit-devices':       openEditDevicesModal?.();       break;

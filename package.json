@@ -32,6 +32,7 @@
     "gsap": "^3.15.0",
     "monaco-editor": "^0.52.2",
     "node-pty": "^1.1.0",
+    "sherpa-onnx-node": "1.12.40",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -79,7 +80,9 @@
       "!node_modules/monaco-editor/min-maps/**"
     ],
     "asarUnpack": [
-      "node_modules/node-pty/**/*"
+      "node_modules/node-pty/**/*",
+      "node_modules/sherpa-onnx-*/**/*",
+      "src/voice/kokoro-worker.cjs"
     ],
     "win": {
       "files": [
@@ -166,5 +169,13 @@
       "deleteAppDataOnUninstall": false,
       "artifactName": "${name}-Setup-${version}.${ext}"
     }
+  },
+  "overrides": {
+    "sherpa-onnx-win-x64": "1.12.40",
+    "sherpa-onnx-win-ia32": "1.12.40",
+    "sherpa-onnx-linux-x64": "1.12.40",
+    "sherpa-onnx-linux-arm64": "1.12.40",
+    "sherpa-onnx-darwin-x64": "1.12.40",
+    "sherpa-onnx-darwin-arm64": "1.12.40"
   }
 }
