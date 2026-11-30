@@ -196,6 +196,9 @@ const IPC = Object.freeze({
   PICK_SCREENSHOT: 'pick-screenshot',
   PICK_SEND_TO_SESSION: 'pick-send-to-session',
   COMPANION_ROUTE: 'companion-route',   // main → renderer: a message from the Claude Companion phone app, for one chat
+  COMPANION_START: 'companion-start',   // main → renderer: the phone asks for a new chat tab in a project
+  COMPANION_STARTED: 'companion-started', // renderer → main: that tab's id (or why not)
+  COMPANION_DESK: 'companion-desk',     // renderer → main: active project, its servers, the projects list (for the phone)
   STATES_FORCE: 'states-force',
   STATES_CLEAR: 'states-clear',
   PICK_START: 'pick-start',

@@ -9,14 +9,16 @@
 // show them and push. When the agent isn't there, this quietly retries.
 //
 // Plain Node (no Electron), so it can be tested on its own:
-//   startCompanionLink({ readLinkFile, getSessions, onCommand, log }) → { event, refresh, stop }
+//   startCompanionLink({ readLinkFile, getSessions, getDesk, onCommand, log }) → { event, refresh, stop }
 //     readLinkFile: async () => ({ port, token }) | null
 //     getSessions:  () => [{ id: <Claude session id>, cwd, title }]
-//     onCommand:    async ({ seq, kind, data }) => ({ ok, error })
+//     getDesk:      async () => ({ project: { id, name, dir, branch }, servers: [{ name, role, port, up }],
+//                                  projects: [{ id, name, dir }] })   — what the phone's desktop card shows
+//     onCommand:    async ({ seq, kind, data }) => ({ ok, error, session })   (session: a chat it started)
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function startCompanionLink({ readLinkFile, getSessions, onCommand, log = () => {} }) {
+function startCompanionLink({ readLinkFile, getSessions, getDesk = async () => null, onCommand, log = () => {} }) {
   let link = null, stopped = false, backoff = 1, wake = null;
 
   async function call(method, path, body, timeoutMs = 10000) {
@@ -34,7 +36,11 @@ function startCompanionLink({ readLinkFile, getSessions, onCommand, log = () => 
     } finally { clearTimeout(t); }
   }
 
-  const hello = () => call('POST', '/gamut/hello', { sessions: getSessions() });
+  async function hello() {
+    let desk = null;
+    try { desk = await getDesk(); } catch (_) {}
+    return call('POST', '/gamut/hello', { sessions: getSessions(), ...(desk ? { desk } : {}) });
+  }
 
   async function loop() {
     while (!stopped) {
@@ -52,7 +58,7 @@ function startCompanionLink({ readLinkFile, getSessions, onCommand, log = () => 
           let res;
           try { res = (await onCommand(c)) || { ok: true }; }
           catch (e) { res = { ok: false, error: e.message || String(e) }; }
-          await call('POST', '/gamut/done', { seq: c.seq, ok: !!res.ok, error: res.error || null }).catch(() => {});
+          await call('POST', '/gamut/done', { seq: c.seq, ok: !!res.ok, error: res.error || null, session: res.session || null }).catch(() => {});
         }
         backoff = 1;
       } catch (e) {
