@@ -14,7 +14,8 @@
 //     getSessions:  () => [{ id: <Claude session id>, cwd, title }]
 //     getDesk:      async () => ({ project: { id, name, dir, branch }, servers: [{ name, role, port, up }],
 //                                  projects: [{ id, name, dir }] })   — what the phone's desktop card shows
-//     onCommand:    async ({ seq, kind, data }) => ({ ok, error, session })   (session: a chat it started)
+//     onCommand:    async ({ seq, kind, data }) => ({ ok, error, session, extra })
+//                   (session: a chat it started; extra: { loop, note } after a hand-off)
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -58,7 +59,7 @@ function startCompanionLink({ readLinkFile, getSessions, getDesk = async () => n
           let res;
           try { res = (await onCommand(c)) || { ok: true }; }
           catch (e) { res = { ok: false, error: e.message || String(e) }; }
-          await call('POST', '/gamut/done', { seq: c.seq, ok: !!res.ok, error: res.error || null, session: res.session || null }).catch(() => {});
+          await call('POST', '/gamut/done', { seq: c.seq, ok: !!res.ok, error: res.error || null, session: res.session || null, extra: res.extra || null }).catch(() => {});
         }
         backoff = 1;
       } catch (e) {

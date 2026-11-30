@@ -3994,12 +3994,24 @@ async function companionControl(d) {
       mainWindow.show(); mainWindow.focus();
     }
     res = await companionCtl('focus', { id });
+  } else if (d.action === 'handoff') {
+    const id = gamutIdFor(d.target);
+    if (id == null) return { ok: false, error: "That chat isn't open in Gamut any more." };
+    res = await companionCtl('handoff', { id }, 40000);
+  } else if (d.action === 'openloop') {
+    // the Loops tab's "Open in Gamut": the same as Loopdeck's Open link
+    if (!/^loop-[A-Za-z0-9_-]+$/.test(d.name || '')) return { ok: false, error: 'Not a loop name.' };
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "Gamut's window isn't open." };
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show(); mainWindow.focus();
+    uiSend(IPC.LOOP_OPEN, { name: d.name, cwd: d.cwd || '' });
+    res = { ok: true };
   } else if (d.action === 'switch') res = await companionCtl('switch', { project: d.project });
   else if (d.action === 'server') res = await companionCtl('server', { server: d.server, op: d.op });
   else return { ok: false, error: `Gamut can't do '${d.action}' from the phone.` };
   // servers take a moment to come up or go down: tell the phone again once they have
   for (const ms of [2500, 8000, 20000]) setTimeout(companionRefresh, ms);
-  return { ok: !!(res && res.ok), error: (res && res.error) || null };
+  return { ok: !!(res && res.ok), error: (res && res.error) || null, extra: (res && res.extra) || null };
 }
 
 async function companionCommand({ kind, data = {} }) {
