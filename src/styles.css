@@ -373,6 +373,7 @@ html, body {
 .mc-topbar-title { font-family: var(--font-title); font-weight: 600; font-size: 22px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text); }
 .mc-topbar-close { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; background: transparent; border: none; color: var(--text); cursor: pointer; opacity: 0.8; }
 .mc-topbar-close:hover { opacity: 1; }
+.mc-topbar .mc-keep { margin-left: auto; margin-right: 16px; }
 .mc-topbar-close svg { width: 22px; height: 22px; }
 
 /* Cap the grid at 3 columns and drop to 2 before a card gets too narrow for its

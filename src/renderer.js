@@ -66,6 +66,7 @@ const LS = {
   loopsTabAdded: 'cathode-loops-tab-added',        // one-time: add the Loops tab to saved tab configs       // one-time code-tab retirement flag
   projects:       'cathode-projects',               // project registry [{id,name,rootDir,lastActiveAt}]
   activeProject:  'cathode-active-project',          // id of the active project
+  keepServers:    'cathode-keep-servers',            // '0' = stop a project's servers when switching away (default: keep them running)
   pickShowAll:    'cathode-pick-show-all',           // Box/Lasso: show the elements the scan ranked out
   exportPrefs:     'cathode-export-prefs',           // Export dialog: last-used format/area/options
   exportDirs:      'cathode-export-dirs',            // Export: last folder, per project id
@@ -13177,21 +13178,30 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     applyChatFirst();   // a new project opens chat-only until it has something to show
   }
 
-  // ── Project switch: tear down, then bring up (one awaited sequence) ──
-  // The old project must be fully stopped before the new one starts, or the new
-  // servers race the dying ones for their ports (and findFreePort silently
-  // relocates them, rewriting the manifest). A token supersedes an in-flight
-  // switch so rapid switching settles on the last project, not a mix.
+  // ── Project switch: (optionally) tear down, then bring up (one awaited sequence) ──
+  // By default the project you leave keeps its servers running — switching is meant
+  // to be cheap, and a k3d cluster costs minutes to stop and start. Port clashes
+  // between projects are caught in resumeProjectServers instead. With the setting
+  // off, the old project is fully stopped before the new one starts, or the new
+  // servers would race the dying ones for their ports. A token supersedes an
+  // in-flight switch so rapid switching settles on the last project, not a mix.
   let _switchSeq = 0;
   const pNorm = (x) => String(x || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+  function keepServersOnSwitch() {
+    try { return localStorage.getItem(LS.keepServers) !== '0'; } catch (_) { return true; }
+  }
+  function setKeepServersOnSwitch(on) {
+    try { localStorage.setItem(LS.keepServers, on ? '1' : '0'); } catch (_) {}
+  }
   async function switchProjectServers(fromId, toId) {
     const token = ++_switchSeq;
     const from = fromId ? getProject(fromId) : null;
     const to   = toId ? getProject(toId) : null;
     // Branch-scoped projects share a rootDir — tearing `from` down would kill `to`'s servers.
     const sharedRoot = from && to && pNorm(from.rootDir) === pNorm(to.rootDir);
+    const stopLeaving = !!from && !sharedRoot && !keepServersOnSwitch();
     // Only announce when there's actual work — otherwise the toast just flashes.
-    const busy = ((from && !sharedRoot && (from.servers || []).length) || (to && (to.servers || []).length));
+    const busy = ((stopLeaving && (from.servers || []).length) || (to && (to.servers || []).length));
     if (busy) showSwitchBanner(`Switching to ${(to && to.name) || 'project'}`);
     try {
       // If the Browser is showing a page served by the project we're leaving, it's about
@@ -13202,7 +13212,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       // Last look at this project while its server is still up — branch projects sharing
       // a root too (they each have their own preview, just not their own servers).
       if (from) await captureProjectPreview(from.id);
-      if (from && !sharedRoot) {
+      if (stopLeaving) {
         await pauseProjectServers(from);
         if (showing && leavingPorts.has(showing)) ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'about:blank');
       }
@@ -13548,16 +13558,89 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     // fresh launch, or servers never started) fall back to the autostart flags.
     const paused = servers.filter(s => s.paused);
     const start  = paused.length ? paused : servers.filter(s => s.autostart);
-    let primary = 0;   // the port to show in the Browser (first web server we started)
+    // One status probe up front: with servers kept running across switches, a port can
+    // already be up — ours (left running, or agent-started) or another project's.
+    const ports = servers.filter(s => s.port).map(s => +s.port);
+    let running = {};
+    if (ports.length) { try { ({ running } = await ipcRenderer.invoke(IPC.SERVER_STATUS, { ports })); } catch (_) {} }
+    let primary = 0;   // the port to show in the Browser (first web server that's up)
+    const clashes = [];
     for (const s of start) {
       if (!s.cmd && !s.docker && !s.cluster) continue;
+      if (s.port && running[s.port]) {
+        const owner = portOwner(+s.port, project);
+        if (owner) { clashes.push({ s, owner }); continue; }   // another project has it — don't start a doomed twin
+        // Already up and nobody else claims it → it's this project's, still running.
+        updateServer(project.id, s.id, { paused: false });
+        if (!primary && s.role !== 'storybook') primary = +s.port;
+        continue;
+      }
       const r = await ipcRenderer.invoke(IPC.SERVER_START, serverStartArg(project, s)).catch(() => null);
       const port = (r && r.ok && r.port) || s.port;
       if (port && port !== s.port) updateServer(project.id, s.id, { port });
       updateServer(project.id, s.id, { paused: false });
       if (!primary && port && s.role !== 'storybook') primary = port;   // Storybook has its own panel
     }
+    // Nothing started, but this project already has a page up (kept running from last
+    // time, or started by hand) → still the one to show.
+    if (!primary) {
+      const up = servers.find(s => s.port && running[s.port] && s.role !== 'storybook' && !portOwner(+s.port, project));
+      if (up) primary = +up.port;
+    }
+    if (clashes.length) notifyPortClashes(project, clashes);
     return primary;
+  }
+
+  // Which OTHER project holds this port: one with a live (not paused) server on it.
+  // Branch projects sharing this project's folder share its servers, so they don't count.
+  function portOwner(port, project) {
+    for (const p of loadProjects()) {
+      if (p.id === project.id || pNorm(p.rootDir) === pNorm(project.rootDir)) continue;
+      const s = (p.servers || []).find(x => +x.port === port && !x.paused);
+      if (s) return { project: p, server: s };
+    }
+    return null;
+  }
+
+  // Stop one server of a project (ours by id, else free the port) and mark it paused,
+  // so it comes back when that project is resumed.
+  async function stopProjectServer(p, s) {
+    const r = await ipcRenderer.invoke(IPC.SERVER_STOP, { id: s.id, cluster: s.cluster }).catch(() => null);
+    if (!(r && r.stopped) && s.port) await ipcRenderer.invoke(IPC.SERVER_KILL_PORT, { port: s.port }).catch(() => {});
+    updateServer(p.id, s.id, { paused: true });
+  }
+
+  // A project's server couldn't start because another project is on its port. Say so,
+  // and offer to hand the port over rather than quietly running nothing.
+  function notifyPortClashes(project, clashes) {
+    clashes.forEach(({ s, owner }) => {
+      const t = showToast(`${project.name}: “${s.name || 'server'}” didn't start — ${owner.project.name} is using :${s.port}.`, { duration: 15000 });
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-action';
+      b.textContent = `Stop ${owner.project.name}'s`;
+      b.addEventListener('click', async () => {
+        t.dismiss();
+        await stopProjectServer(owner.project, owner.server);
+        if (!(await waitForPortFree(+s.port))) { showToast(`:${s.port} is still in use.`, { duration: 5000 }); return; }
+        const r = await ipcRenderer.invoke(IPC.SERVER_START, serverStartArg(project, s)).catch(() => null);
+        updateServer(project.id, s.id, { paused: false });
+        const port = (r && r.ok && r.port) || s.port;
+        if (getActiveId() === project.id && s.role !== 'storybook' && await waitForPort(port)) {
+          ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'http://localhost:' + port);
+        }
+      });
+      t.el.appendChild(b);
+    });
+  }
+
+  async function waitForPortFree(port, tries = 15) {
+    for (let i = 0; i < tries; i++) {
+      try {
+        const { running } = await ipcRenderer.invoke(IPC.SERVER_STATUS, { ports: [port] });
+        if (!(running && running[port])) return true;
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 500));
+    }
+    return false;
   }
 
   // Poll until the port answers, so the Browser doesn't land on a refused connection.
@@ -14529,6 +14612,11 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
 
     mcBtn?.addEventListener('click', (e) => { e.stopPropagation(); openMC(); });
     document.getElementById('mc-close')?.addEventListener('click', () => mc.close());
+    const keepEl = document.getElementById('mc-keep-servers');
+    if (keepEl) {
+      keepEl.checked = keepServersOnSwitch();
+      keepEl.addEventListener('change', () => setKeepServersOnSwitch(keepEl.checked));
+    }
     document.getElementById('mc-import')?.addEventListener('click', importProject);
     document.getElementById('mc-create')?.addEventListener('click', createNewProject);
     document.getElementById('btn-new-project')?.addEventListener('click', createNewProject);   // same flow from the views bar
