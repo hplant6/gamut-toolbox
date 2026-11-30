@@ -198,6 +198,8 @@ const IPC = Object.freeze({
   COMPANION_ROUTE: 'companion-route',   // main → renderer: a message from the Claude Companion phone app, for one chat
   COMPANION_START: 'companion-start',   // main → renderer: the phone asks for a new chat tab in a project
   COMPANION_STARTED: 'companion-started', // renderer → main: that tab's id (or why not)
+  COMPANION_CTL: 'companion-ctl',       // main → renderer: a phone control (switch project, show a chat, server start/stop)
+  COMPANION_CTL_DONE: 'companion-ctl-done', // renderer → main: its result
   COMPANION_DESK: 'companion-desk',     // renderer → main: active project, its servers, the projects list (for the phone)
   STATES_FORCE: 'states-force',
   STATES_CLEAR: 'states-clear',
