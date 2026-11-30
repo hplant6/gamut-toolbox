@@ -236,6 +236,9 @@ const IPC = Object.freeze({
   SHOW_SB_BAR_MENU: 'show-sb-bar-menu',
   SHOW_SETTINGS_MENU: 'show-settings-menu',
   SHOW_TABS_CONTEXT_MENU: 'show-tabs-context-menu',
+  SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)
+  SHOW_PROJECT_TAB_MENU: 'show-project-tab-menu',   // right-click a project tab → native menu (close / close others)
+  PROJECT_TAB_ACTION: 'project-tab-action',         // main → renderer: the item picked in either menu
   SINGLE_PANE: 'single-pane',
   SPLIT_CHANGED: 'split-changed',
   STORYBOOK_ADOPT: 'storybook-adopt',

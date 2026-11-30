@@ -316,6 +316,21 @@ function attachShortcutHandler(wc, { tabOnly = false } = {}) {
       return;
     }
 
+    // Projects + chats (src/project-tabs.js). Handled here for every view, so they work
+    // while the browsed page has focus; preventDefault keeps the page/renderer from also seeing them.
+    if (ctrl && !input.alt) {
+      let action = null;
+      if (!input.shift && input.code === 'KeyT') action = { type: 'new-chat' };                       // new chat, current project
+      else if (input.shift && input.code === 'KeyM') action = { type: 'mission-control' };
+      else if (input.key === 'Tab') action = { type: 'project-cycle', dir: input.shift ? -1 : 1 };
+      else if (!input.shift && /^Digit[1-9]$/.test(input.code || '')) action = { type: 'project-goto', n: +input.code.slice(5) };
+      if (action) {
+        event.preventDefault();
+        mainWindow.webContents.send(IPC.SHORTCUT_ACTION, action);
+        return;
+      }
+    }
+
     if (tabOnly) return;
 
     // Alt+<letter> — activate a tool. Uses input.code (physical key) so it's
@@ -5281,6 +5296,29 @@ ipcMain.on(IPC.SHOW_TABS_CONTEXT_MENU, (_, pos) => {
   ]);
   const p = pos || {};   // a missing pos → popup at the default (cursor) position
   menu.popup({ window: mainWindow, x: p.x, y: p.y });
+});
+
+// Project tabs (src/project-tabs.js). Native menus, not HTML: the add-tab button can sit
+// over the browser's WebContentsView, and HTML never draws above a native view.
+const sendProjectTabAction = (a) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.PROJECT_TAB_ACTION, a); };
+const menuLabel = (s) => String(s || '').replace(/&/g, '&&').slice(0, 80);   // & is a mnemonic marker on Windows/Linux
+ipcMain.on(IPC.SHOW_PROJECT_ADD_MENU, (_, { x, y, projects } = {}) => {
+  const list = Array.isArray(projects) ? projects.slice(0, 25) : [];
+  const template = [
+    { label: 'Create new project', click: () => sendProjectTabAction({ type: 'create' }) },
+    { type: 'separator' },
+    { label: list.length ? 'Reopen a project' : 'Every project is already open', enabled: false },
+    ...list.map(p => ({ label: menuLabel(p.name), sublabel: menuLabel(p.detail), toolTip: String(p.detail || ''), click: () => sendProjectTabAction({ type: 'reopen', id: String(p.id) }) })),
+  ];
+  Menu.buildFromTemplate(template).popup({ window: mainWindow, x: Math.round(x || 0), y: Math.round(y || 0) });
+});
+ipcMain.on(IPC.SHOW_PROJECT_TAB_MENU, (_, { x, y, id, others } = {}) => {
+  Menu.buildFromTemplate([
+    { label: 'Close tab', click: () => sendProjectTabAction({ type: 'close', id: String(id) }) },
+    { label: 'Close other tabs', enabled: !!others, click: () => sendProjectTabAction({ type: 'close-others', id: String(id) }) },
+    { type: 'separator' },
+    { label: 'Mission Control', click: () => sendProjectTabAction({ type: 'mission-control' }) },
+  ]).popup({ window: mainWindow, x: Math.round(x || 0), y: Math.round(y || 0) });
 });
 
 // ── Custom window controls (frameless titlebar) ──────────────────

@@ -16,6 +16,7 @@ try { window.iro = require('@jaames/iro'); } catch (_) {}
 // sessions.
 const { trashIcon, eyeIcon } = require('./icons');
 const ChipEditor = require('./chip-editor');
+const sessionEvents = require('./session-events');   // "a chat changed state" → project tab dots (later: voice)
 // The composer and every tool's instruction box are chip editors (contenteditables with a
 // textarea-shaped API), so attached files sit in the sentence. Installed before anything
 // looks them up.
@@ -890,6 +891,7 @@ function createSession(name, command, acp, transient, resume, projectId) {
     const cs = sessions.get(id);
     if (cs) { cs.projectId = pid; if (transient) cs.transient = true; }
     saveOpenSessions();
+    sessionEvents.changed();
     return id;
   }
 
@@ -917,6 +919,7 @@ function createSession(name, command, acp, transient, resume, projectId) {
   const sess = { id, name: sName, command: cmd, term, fitAddon, el, termEl, ro, transient: transient === true, projectId: pid };
   sessions.set(id, sess);
   saveOpenSessions();
+  sessionEvents.changed();
   switchSession(id);
   // Hermes' TUI opens but can't chat until a model is connected — surface the
   // one-time setup card (dismiss hides it for good).
@@ -1049,6 +1052,7 @@ function createAcpSession(id, name, agent = 'claude', command = 'claude', resume
 function closeSession(id) {
   const s = sessions.get(id);
   if (!s) return;
+  sessionEvents.changed();   // fires next frame, after the session is gone
   if (sessions.size <= 1) {
     // Last session — keep the app's ≥1-session invariant by opening a fresh one to take over.
     let newId = null;
@@ -2494,6 +2498,7 @@ function switchSession(id) {
   if (!s) return;
   s.el.classList.add('active');
   s._alert = null;   // seen — drop the tab's alert dot
+  sessionEvents.changed();
   refitSession(id);
   syncSvt(s);
   ensureSessionModel();
@@ -3461,6 +3466,7 @@ function flagSessionTab(s, type) {
   if (!s || s.id === activeId) return;
   s._alert = type === 'limit' ? 'error' : type;   // message | permission | error
   renderPtyTabs();
+  sessionEvents.changed();
 }
 
 function syncNotifToggles() {
@@ -3678,6 +3684,7 @@ function acpSetStatus(s, state) {
   const prev = s.status;
   const labels = { ready: 'Ready', thinking: 'Working…', connecting: 'Connecting…', installing: 'Installing adapter…', error: 'Error', closed: 'Session ended' };
   s.status = state;
+  if (prev !== state) sessionEvents.changed();
   s.statusTextEl.textContent = labels[state] || state;
   if (s.statusEl) s.statusEl.classList.toggle('working', state === 'thinking');
   // Animate the bars in every busy state (working, connecting, installing).
@@ -4920,8 +4927,8 @@ resizeGrips.forEach(grip => grip.addEventListener('mousedown', e => {
 }));
 // rAF-throttled: mousemove fires at 60–120 Hz; each un-throttled event caused
 // a style write + IPC → 4 native setBounds in main. One update per frame.
-// Smallest left-panel width that still shows the whole Views bar (project pill +
-// Mission Control + the toggles) without clipping — measured from live content.
+// Smallest left-panel width that still shows the whole Views bar (label + toggles —
+// the project pill and Mission Control moved to the app bar) without clipping.
 function leftPanelMinWidth() {
   const vb = document.getElementById('views-bar');
   if (!vb) return 340;
@@ -4929,7 +4936,7 @@ function leftPanelMinWidth() {
   const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
   const gap = parseFloat(cs.gap) || 10;
   const w = (id) => { const el = document.getElementById(id); return el ? el.offsetWidth : 0; };
-  return Math.ceil(pad + w('project-switch') + w('btn-mission') + w('views-toggles') + gap * 2 + 6);
+  return Math.ceil(pad + w('views-label') + w('views-toggles') + gap + 6);
 }
 
 let dragClientX = 0, dragRaf = 0;
@@ -5026,7 +5033,7 @@ document.getElementById('btn-open-strip')?.addEventListener('click', () => userS
   // Only consulted if this engine doesn't expose app-region through computed style —
   // mirrors the stylesheet's drag / no-drag rules for those three bars.
   const FALLBACK_DRAG    = '#app-bar, #app-bar-spacer, #terminal-header, #tab-bar';
-  const FALLBACK_NO_DRAG = 'button, input, select, textarea, a, img, #right-panel-tabs, #window-controls, #project-switch, #tab-bar > *, #terminal-header > *';
+  const FALLBACK_NO_DRAG = 'button, input, select, textarea, a, img, #right-panel-tabs, #window-controls, #project-switch, #project-tabs, #tab-bar > *, #terminal-header > *';
   let probing = false;
 
   // app-region is not inherited: the nearest element that sets it decides.
@@ -6428,6 +6435,9 @@ function equalizeTabWidths() {
   // Reset to natural size for measurement
   container.style.maxWidth = '';
   tabs.forEach(t => { t.style.width = ''; });
+  // Icon-only view tabs sit in normal flow at the right of the app bar (project tabs
+  // took the middle), so the centered-group sizing below no longer applies.
+  if (container.classList.contains('compact')) return;
 
   const naturalMax   = Math.max(...tabs.map(t => t.offsetWidth));
   const naturalTotal = naturalMax * tabs.length;
@@ -6635,6 +6645,7 @@ function renderViewTabs() {
     const btn = document.createElement('button');
     btn.className = 'view-tab' + (tab.id === activeViewTabId ? ' active' : '');
     btn.dataset.view = tab.id;
+    btn.title = tab.label;   // icon-only in the app bar — the label lives in the tooltip
     btn.innerHTML = `<span class="vt-blob"></span>${getTabIconHtml(tab)}<span class="view-tab-label">${escHtml(tab.label)}</span>`;
     btn.addEventListener('click', () => activateViewTab(tab.id));
     container.appendChild(btn);
@@ -11382,7 +11393,6 @@ ipcRenderer.on(IPC.DRAW_COMPOSITE, async (_, { pageB64, canvasDataUrl, instructi
 // ── Keyboard shortcuts ────────────────────────────────────────────
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'l') { e.preventDefault(); addressBar.focus(); }
-  if ((e.ctrlKey || e.metaKey) && e.key === 't') { e.preventDefault(); createTab(''); }
   // Ctrl+W only — on macOS the window menu owns Cmd+W (close window); don't double-bind it to tab-close.
   if (e.ctrlKey && e.key === 'w') { e.preventDefault(); closeTab(activeTabId); }
   if (e.key === 'F5')  ipcRenderer.send(IPC.BROWSER_RELOAD);
@@ -11417,6 +11427,14 @@ ipcRenderer.on(IPC.SHORTCUT_ACTION, (_, action) => {
     btnPanelToggle.click();
   } else if (action.type === 'export') {
     runExportShortcut();
+  } else if (action.type === 'new-chat') {
+    createSession();   // default agent, current project
+  } else if (action.type === 'mission-control') {
+    document.getElementById('btn-mission')?.click();
+  } else if (action.type === 'project-cycle') {
+    window.__projectTabs?.cycle(action.dir);
+  } else if (action.type === 'project-goto') {
+    window.__projectTabs?.goTo(action.n);
   } else if (action.type === 'escape') {
     if (exportCancelActive()) return;   // Esc from inside the page cancels a running export
     if (pickMode) { ipcRenderer.send(IPC.PICK_CANCEL); clearPickMode(); }
@@ -13117,6 +13135,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
   const menu  = document.getElementById('project-menu');
   if (!wrap || !btn || !menu) return;
   const path = require('path');
+  let projectTabs = null;   // src/project-tabs.js, started at the end of this init
 
   const loadProjects = () => { try { return JSON.parse(localStorage.getItem(LS.projects) || '[]'); } catch (_) { return []; } };
   const saveProjects = (l) => { try { localStorage.setItem(LS.projects, JSON.stringify(l)); } catch (_) {} };
@@ -13165,7 +13184,9 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     if (!entry) return;
     const leaving = getActiveId();
     const switching = leaving !== entry.id;
+    if (switching && leaving) rememberBrowserUrl(leaving);   // each project returns to its own page
     setActiveId(entry.id);
+    projectTabs?.opened(entry.id);   // only projects you open get a tab
     // Send who we are, not just where: branch-scoped projects share rootDir with the
     // base project, and the agent project block must name the one that's active.
     ipcRenderer.send(IPC.SET_PROJECT_DIR, { dir: entry.rootDir, project: { name: entry.name, branch: entry.branch || '', branchScoped: !!entry.branchScoped } });
@@ -13222,13 +13243,30 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       // Storybook only on a real switch — the initial activation has its own re-adopt path.
       if (from && to && typeof switchStorybookToProject === 'function') await switchStorybookToProject(to.rootDir);
       if (token !== _switchSeq) return;
-      // Point the Browser at the project we just brought up, once it actually answers.
+      // Point the Browser back at the page you were on in this project; failing that, at
+      // the project we just brought up — once it actually answers.
+      const saved = from && to ? (getProject(to.id) || {}).lastUrl : '';
+      if (saved) {
+        const m = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::(\d+))?/i.exec(saved);
+        const ok = !m || await waitForPort(+(m[1] || 80));
+        if (token !== _switchSeq) return;
+        if (ok) { ipcRenderer.send(IPC.BROWSER_NAVIGATE, saved); return; }
+      }
       if (primary && await waitForPort(primary) && token === _switchSeq) {
         ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'http://localhost:' + primary);
       }
     } finally {
       if (busy) hideSwitchBanner();
     }
+  }
+
+  // The Browser is shared by every project; remember where it was for the one you're
+  // leaving so switching back returns there (localStorage only, not the manifest).
+  function rememberBrowserUrl(id) {
+    const t = (typeof tabs !== 'undefined') ? tabs.find(x => x.id === activeTabId) : null;
+    const url = (t && t.url) || '';
+    if (!getProject(id)) return;
+    updateProject(id, p => { if (url && url !== 'about:blank') p.lastUrl = url; else delete p.lastUrl; });
   }
 
   // Pull in servers running inside this project's folder that we didn't start
@@ -13450,6 +13488,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
   function removeProject(id) {
     const list = loadProjects().filter(p => p.id !== id);
     saveProjects(list);
+    projectTabs?.forget(id);
     if (getActiveId() === id) {
       const next = list.slice().sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0))[0];
       if (next) activateProjectById(next.id);
@@ -13700,6 +13739,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
   }
 
   function updateChip() {
+    projectTabs?.render();   // names/paths may have changed
     const p = activeProject();
     label.textContent = p ? p.name : 'No project';
     btn.title = p ? ('Project: ' + p.rootDir + (p.work ? '\nWorking on: ' + p.work : '') + ' — click to switch') : 'Pick a project folder';
@@ -14637,6 +14677,20 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     else updateChip();
   }
   reconcileManifests();   // migrate existing projects into folder manifests + hydrate any missing servers (best-effort)
+
+  // Project tabs in the app bar. Started last: it reads the registry and active project
+  // this init just settled, and drives activation back through activateProjectById.
+  projectTabs = require('./project-tabs').init({
+    loadProjects,
+    getActiveId,
+    activate: (id) => activateProjectById(id),
+    pauseProject: (p) => pauseProjectServers(p),
+    sessionsOf: (pid) => [...sessions.values()].filter(s => s.projectId === pid),
+    newProject: () => document.getElementById('btn-new-project')?.click(),
+    openMissionControl: () => document.getElementById('btn-mission')?.click(),
+  });
+  if (projectTabs) projectTabs.opened(getActiveId());
+  window.__projectTabs = projectTabs;   // keyboard shortcuts (SHORTCUT_ACTION) reach it here
 })();
 (async () => {
   try {   // sync any already-running instances (e.g. after a renderer-only reload)
