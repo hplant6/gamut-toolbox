@@ -4082,49 +4082,89 @@ html, body {
 #btn-save-prompt.empty { opacity: 0.35; cursor: default; }   /* nothing to save yet */
 
 /* ── Voice mode (src/voice/voice-mode.js) ─────────────────────────────
-   The footer button left of the bookmark swaps the text input for the voice panel: the
-   Companion app's strand visualizer with a see-through talk ring over it, the state under
-   it, and the voice / mic / stop / done controls. White, not orange (Henry's call in the
-   Companion app); amber while it asks, red on a problem. */
-#btn-voice-mode {
+   The footer button left of the bookmark swaps the text input for the voice panel (the
+   strand visualizer with a see-through talk ring over it, the state under it, what it
+   heard), and the footer's typing controls for voice ones: the voice picker on the left,
+   Stop / mute / voice mode as square footer buttons, Done in Send's place. Everything is
+   coloured from the theme: the visualizer and ring from the graph ramp (Graph 1 while you
+   talk, Graph 2 while Claude speaks), Warning while it asks, Danger on a problem. */
+#btn-voice-mode, .vp-fbtn {
   display: flex; flex-shrink: 0;
-  width: auto; height: auto; aspect-ratio: 1;
-  background: var(--spec-dropdown-bg); border: none; border-radius: 0;
+  width: auto; height: auto; min-width: 0; padding: 0; aspect-ratio: 1;
+  background: var(--spec-dropdown-bg); border: none; border-radius: 0;   /* shade 4, square — like the bookmark */
   color: var(--spec-text-dim); cursor: pointer;
   align-items: center; justify-content: center;
   transition: background 0.12s, color 0.12s;
 }
-#btn-voice-mode:hover { color: var(--spec-text); }
+#btn-voice-mode svg, .vp-fbtn svg { width: 14px; height: 14px; }   /* same size as the footer's other icons */
+#btn-voice-mode:hover, .vp-fbtn:hover { color: var(--spec-text); background: var(--spec-structural); }
 #btn-voice-mode.active { color: var(--spec-text); background: var(--spec-structural); }
-#ui-input-area.voice-on { max-height: none; }
+.vp-fbtn.on { color: var(--danger); }                                  /* mic muted */
+.vp-fbtn[hidden] { display: none !important; }
+.vp-foot { display: none !important; }                                 /* only while voice mode is on */
+#ui-input-area.voice-on .vp-foot:not([hidden]) { display: flex !important; }
+#ui-input-area.voice-on #mode-wrap,
+#ui-input-area.voice-on .ui-hint,
 #ui-input-area.voice-on #ui-toolbar,
 #ui-input-area.voice-on #ui-editor-wrap,
 #ui-input-area.voice-on #composer-chips,
 #ui-input-area.voice-on #save-prompt-tag,
 #ui-input-area.voice-on #btn-save-prompt,
 #ui-input-area.voice-on #btn-ui-send { display: none !important; }
-#ui-input-area.voice-on .ui-hint { visibility: hidden; }
-#voice-panel { display: none; }
+#ui-input-area.voice-on { max-height: none; }
+/* Voice picker — the permission-mode pill's look, menu opening upward */
+#vp-voice-wrap { position: relative; flex-shrink: 0; align-self: center; margin-right: auto; }
+#vp-voice {
+  display: flex; align-items: center; gap: 8px;
+  width: auto; height: auto; min-width: 0; padding: 4px 10px 4px 15px;
+  background: transparent; border: none;
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim);
+  cursor: pointer; transition: color 0.12s;
+}
+#vp-voice:hover { background: transparent; color: var(--spec-text); }
+#vp-voice.open .mode-caret { transform: rotate(-180deg); }
+#vp-voice-menu {
+  display: none; position: absolute; bottom: calc(100% + 5px); left: 0;
+  min-width: 240px; max-height: 340px; overflow-y: auto;
+  background: var(--spec-input-bg);                                    /* shade 7 — like the mode menu */
+  border-radius: var(--radius-md); box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 200;
+}
+#vp-voice-menu.open { display: block; }
+/* Done — in Send's seat, with its look */
+#vp-end {
+  flex: none; width: 30%; height: auto; min-width: 0; padding: 0;
+  align-items: center; justify-content: center;
+  background: var(--spec-accent-dark); border: none; border-radius: 0 0 var(--r-blob) 0;
+  color: #fff; font-family: var(--font-title); font-stretch: 112.5%;
+  font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  cursor: pointer; transition: background 0.12s;
+}
+#vp-end:hover { background: var(--spec-accent); }
+
+#voice-panel { display: none; --vp-color: var(--spec-text); }
 #ui-input-area.voice-on #voice-panel:not([hidden]) {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   padding: 10px 14px 12px;
-  --vp-color: var(--spec-text);
 }
+#voice-panel[data-phase="listening"] { --vp-color: var(--spec-graph-1, var(--spec-accent)); }
+#voice-panel[data-phase="speaking"]  { --vp-color: var(--spec-graph-2, var(--spec-accent)); }
 #voice-panel[data-phase="asking"] { --vp-color: var(--warning); }
 #voice-panel[data-phase="failed"] { --vp-color: var(--danger); }
-#voice-panel[data-phase="starting"], #voice-panel[data-phase="transcribing"] { --vp-color: var(--spec-text-dim); }
-.vp-stage { position: relative; width: calc(100% + 28px); margin: 0 -14px; height: 120px; display: flex; align-items: center; justify-content: center; }
+#voice-panel[data-phase="starting"], #voice-panel[data-phase="transcribing"], #voice-panel[data-phase="working"] { --vp-color: var(--spec-text-dim); }
+.vp-stage { position: relative; width: calc(100% + 28px); margin: 0 -14px; height: 112px; display: flex; align-items: center; justify-content: center; }
 .vp-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .vp-ring {
   position: relative; z-index: 1;
-  width: 84px; min-width: 84px; height: 84px; padding: 0; border-radius: 50%;
-  background: color-mix(in srgb, var(--spec-header-bg) 18%, transparent);
+  width: 64px; min-width: 64px; height: 64px; padding: 0; border-radius: 50%;
+  background: color-mix(in srgb, var(--spec-header-bg) 55%, transparent);
   border: 1.5px solid color-mix(in srgb, var(--vp-color) 55%, transparent);
-  box-shadow: inset 0 0 0 5px transparent, inset 0 0 0 6px rgba(255,255,255,0.08);
+  box-shadow: inset 0 0 0 5px transparent, inset 0 0 0 6px color-mix(in srgb, var(--spec-text) 8%, transparent);
   color: var(--vp-color); cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  transition: transform 0.08s;
+  transition: transform 0.08s, color 0.2s, border-color 0.2s;
 }
+.vp-ring:hover:not(:disabled) { background: color-mix(in srgb, var(--spec-header-bg) 55%, transparent); }
 .vp-ring:active:not(:disabled) { transform: scale(0.96); }
 .vp-ring:disabled { cursor: default; }
 .vp-ring-pulse {
@@ -4133,38 +4173,23 @@ html, body {
   opacity: calc(0.18 + 0.3 * var(--vp-level, 0));
   transform: scale(calc(1.08 + 0.32 * var(--vp-level, 0)));
 }
-.vp-ring-icon { display: flex; filter: drop-shadow(0 0 10px color-mix(in srgb, var(--vp-color) 70%, transparent)); }
-.vp-ring-icon svg { width: 24px; height: 24px; }
-.vp-loader { display: flex; align-items: center; gap: 3px; height: 24px; }
+.vp-ring-icon { display: flex; filter: drop-shadow(0 0 8px color-mix(in srgb, var(--vp-color) 60%, transparent)); }
+.vp-ring-icon svg { width: 18px; height: 18px; }
+.vp-loader { display: flex; align-items: center; gap: 3px; height: 18px; }
 .vp-loader i { width: 3px; border-radius: 2px; background: currentColor; animation: vp-bars 0.9s ease-in-out infinite; }
 .vp-loader i:nth-child(1) { animation-delay: -0.3s; } .vp-loader i:nth-child(2) { animation-delay: -0.15s; } .vp-loader i:nth-child(4) { animation-delay: -0.45s; }
-@keyframes vp-bars { 0%, 100% { height: 6px; } 50% { height: 20px; } }
+@keyframes vp-bars { 0%, 100% { height: 5px; } 50% { height: 15px; } }
 .vp-label {
-  font-family: var(--font-title); font-weight: 600; font-size: 11px; letter-spacing: 0.1em;
+  font-family: var(--font-title); font-stretch: 112.5%; font-weight: 600; font-size: 10px; letter-spacing: 0.06em;
   text-transform: uppercase; color: var(--vp-color); text-align: center;
 }
 .vp-heard {
-  max-width: 100%; padding: 8px 12px; border-radius: 12px;
+  max-width: 100%; padding: 8px 12px; border-radius: var(--radius-md);
   border: 1px dashed var(--spec-structural);
   font-family: var(--font-mono); font-size: 12px; color: var(--spec-text);
   overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
 }
-.vp-controls { display: flex; align-items: center; gap: 8px; width: 100%; justify-content: center; }
-.vp-heard[hidden], .vp-btn[hidden] { display: none !important; }   /* their display rules would beat [hidden] */
-.vp-controls .ct-select { flex: 0 1 190px; }
-.vp-voice { max-width: 190px; }
-.vp-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  width: 30px; min-width: 30px; height: 30px; padding: 0;
-  background: var(--spec-dropdown-bg); border: none; border-radius: var(--radius-md);
-  color: var(--spec-text-dim); cursor: pointer;
-}
-.vp-btn:hover { color: var(--spec-text); }
-.vp-btn.on { color: var(--danger); }
-.vp-btn-text {
-  width: auto; padding: 0 12px;
-  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
-}
+.vp-heard[hidden] { display: none !important; }
 #btn-save-prompt:hover { color: var(--spec-text); background: var(--spec-structural); }
 #btn-save-prompt.saved { color: var(--spec-text); }
 

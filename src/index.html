@@ -257,12 +257,6 @@
           </div>
           <div class="vp-label">STARTING</div>
           <div class="vp-heard" hidden></div>
-          <div class="vp-controls">
-            <select id="vp-voice" class="vp-voice" title="Voice for this project"></select>
-            <button id="vp-mute" class="vp-btn" type="button" title="Mute the microphone"></button>
-            <button id="vp-stop" class="vp-btn vp-btn-text" type="button" title="Stop the agent" hidden>Stop</button>
-            <button id="vp-end" class="vp-btn vp-btn-text" type="button" title="Back to typing">Done</button>
-          </div>
         </div>
         <div id="ui-footer">
           <div id="mode-wrap" style="display:none">
@@ -272,13 +266,23 @@
             </button>
             <div id="mode-menu"></div>
           </div>
-          <span class="ui-hint">Enter to Send &nbsp;·&nbsp; Ctrl + 1-9 Pick Option &nbsp;·&nbsp; / Commands</span>
+          <!-- Voice mode's controls (src/voice/voice-mode.js) — shown in place of the typing ones -->
+          <div id="vp-voice-wrap" class="vp-foot">
+            <button id="vp-voice" type="button" title="Voice for this project">
+              <span id="vp-voice-label">Voice</span>
+              <span class="ui-chev mode-caret"></span>
+            </button>
+            <div id="vp-voice-menu"></div>
+          </div>          <span class="ui-hint">Enter to Send &nbsp;·&nbsp; Ctrl + 1-9 Pick Option &nbsp;·&nbsp; / Commands</span>
           <span id="save-prompt-tag">saved</span>
+          <button id="vp-stop" class="vp-foot vp-fbtn" type="button" title="Stop the agent" hidden></button>
+          <button id="vp-mute" class="vp-foot vp-fbtn" type="button" title="Mute the microphone"></button>
           <button id="btn-voice-mode" type="button" title="Voice mode — talk with this chat" aria-pressed="false"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 7.5v3M6 5v8M9 3v12M12 5.5v7M15 7.5v3"/></svg></button>
           <button id="btn-save-prompt" title="Save as prompt">
             <svg xmlns="http://www.w3.org/2000/svg" height="14" width="14" viewBox="0 0 18 18"><path d="M14.25,16.25l-5.25-3.5-5.25,3.5V3.75c0-1.105,.895-2,2-2h6.5c1.105,0,2,.895,2,2v12.5Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
           </button>
           <button id="btn-ui-send">Send</button>
+          <button id="vp-end" class="vp-foot" type="button" title="Back to typing">Done</button>
         </div>
       </div>
 

@@ -1,10 +1,11 @@
 // voice-mode — talk with the active chat, like the Companion app's voice screen. The footer
-// button left of the bookmark swaps the text input for the voice panel:
+// button left of the bookmark swaps the text input for the voice panel, and the footer's
+// typing controls for voice ones:
 //
 //   [ strands visualizer with the talk ring over it ]
 //   STATE LABEL
 //   "what you said" (dashed, while it's on its way)
-//   [ voice ▾ ]  [ mic ]  [ stop ]  [ done ]
+//   footer:  VOICE ▸ … [stop] [mic] [voice mode] [ DONE ]
 //
 // You talk; when you stop (or tap the ring) it's transcribed on this machine and sent to the
 // chat. When the turn ends, a spoken version of the reply is read out in this project's
@@ -25,8 +26,40 @@ const ICON = {
   speaker: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h3l5-4v14l-5-4H4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   question: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 9a3 3 0 1 1 4.2 2.8c-.8.4-1.2 1-1.2 1.9V15"/><circle cx="12" cy="19" r="0.6" fill="currentColor"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>',
   loader: '<span class="vp-loader"><i></i><i></i><i></i><i></i></span>',
 };
+
+// Theme colours for the visualizer: the graph ramp (Graph 1 → Graph 2, as the usage and
+// system graphs draw it), the text colour for the core line, and whether the ground is
+// dark (additive glow) or light. Read from the CSS variables, so every theme — and a
+// theme change while voice mode is open — just works. Re-read at most twice a second.
+function themePalette(el) {
+  let cache = null, at = 0;
+  const probe = document.createElement('span');
+  probe.style.display = 'none';
+  const rgb = (css, fb) => {
+    probe.style.color = ''; probe.style.color = css || fb;
+    if (!probe.isConnected) el.appendChild(probe);
+    const m = getComputedStyle(probe).color.match(/[\d.]+/g) || [];
+    return m.length >= 3 ? m.slice(0, 3).map(v => Math.min(1, +v / 255)) : rgb(fb, '#ffffff');
+  };
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  return () => {
+    const now = performance.now();
+    if (cache && now - at < 500) return cache;
+    const cs = getComputedStyle(el);
+    const v = (n) => cs.getPropertyValue(n).trim();
+    const g1 = rgb(v('--spec-graph-1') || v('--spec-accent'), '#FF5720');
+    const g2 = rgb(v('--spec-graph-2'), '#FFE16B');
+    const bg = rgb(v('--spec-header-bg') || v('--bg-base'), '#111113');
+    const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) < 0.5;
+    const mid = mix(g1, g2, 0.5);
+    cache = { you: [g1, mid, g2], claude: [g2, mid, g1], core: dark ? [1, 1, 1] : rgb(v('--spec-text'), '#222222'), dark };
+    at = now;
+    return cache;
+  };
+}
 
 const LABEL = {
   starting: 'Starting',
@@ -47,10 +80,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   const ringIcon = panel.querySelector('.vp-ring-icon');
   const label = panel.querySelector('.vp-label');
   const heardEl = panel.querySelector('.vp-heard');
-  const voiceSel = panel.querySelector('#vp-voice');
-  const muteBtn = panel.querySelector('#vp-mute');
-  const stopBtn = panel.querySelector('#vp-stop');
-  const endBtn = panel.querySelector('#vp-end');
+  const voiceBtn = document.getElementById('vp-voice');
+  const voiceLabel = document.getElementById('vp-voice-label');
+  const voiceMenu = document.getElementById('vp-voice-menu');
+  const muteBtn = document.getElementById('vp-mute');
+  const stopBtn = document.getElementById('vp-stop');
+  const endBtn = document.getElementById('vp-end');
+  stopBtn.innerHTML = ICON.stop;
 
   let on = false, phase = 'off', muted = false, sessionId = null, micLevel = 0;
 
@@ -60,7 +96,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (phase === 'speaking') return { source: 'claude', level: voice.speakingLevel() };
     if (phase === 'working' || phase === 'transcribing') return { source: 'working' };
     return { source: 'none' };
-  });
+  }, themePalette(panel));
   // The ring's outer pulse follows the same level (smoothed by the wave).
   let ringRaf = 0;
   const ringLoop = () => { panel.style.setProperty('--vp-level', String(Math.min(1, wave.level()))); ringRaf = requestAnimationFrame(ringLoop); };
@@ -108,24 +144,42 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     ring.disabled = !(phase === 'listening' || phase === 'speaking' || phase === 'asking');
     ring.setAttribute('aria-label', phase === 'speaking' ? 'Skip' : 'Send');
     stopBtn.hidden = phase !== 'working';
+    if (phase === 'working') closeVoiceMenu();
     muteBtn.innerHTML = muted ? ICON.micOff : ICON.mic;
     muteBtn.classList.toggle('on', muted);
     muteBtn.title = muted ? 'Unmute the microphone' : 'Mute the microphone';
     if (p.held) showHeard(p.held);
   }
 
+  // Voice picker — a footer pill like the permission-mode one, its menu opening upward.
   function paintVoices() {
-    const pid = projectId();
-    const current = voice.voiceFor(pid).id;
-    voiceSel.innerHTML = VOICES.map(v => `<option value="${v.id}">${v.name} — ${v.desc}</option>`).join('');
-    voiceSel.value = current;
+    const v = voice.voiceFor(projectId());
+    voiceLabel.textContent = v ? v.name : 'Voice';
+    voiceBtn.title = `Voice for this project: ${v ? v.name + ' — ' + v.desc : ''}`;
   }
-  if (enhanceSelect) enhanceSelect(voiceSel);
-  voiceSel.addEventListener('change', () => {
-    voice.setProjectVoice(projectId(), voiceSel.value);
-    const v = VOICES.find(x => x.id === voiceSel.value);
-    convo.aside(`This is ${v ? v.name : 'the new voice'}.`);   // a short sample, then back to listening
-  });
+  function closeVoiceMenu() { voiceMenu.classList.remove('open'); voiceBtn.classList.remove('open'); }
+  function openVoiceMenu() {
+    const current = voice.voiceFor(projectId()).id;
+    voiceMenu.innerHTML = '';
+    VOICES.forEach(v => {
+      const item = document.createElement('div');
+      item.className = 'mode-item' + (v.id === current ? ' selected' : '');
+      const l = document.createElement('div'); l.className = 'mode-item-label'; l.textContent = v.name;
+      const d = document.createElement('div'); d.className = 'mode-item-desc'; d.textContent = v.desc;
+      item.append(l, d);
+      item.addEventListener('click', () => {
+        closeVoiceMenu();
+        if (v.id === current) return;
+        voice.setProjectVoice(projectId(), v.id);
+        paintVoices();
+        convo.aside(`This is ${v.name}.`);   // a short sample, then back to listening
+      });
+      voiceMenu.appendChild(item);
+    });
+    voiceMenu.classList.add('open'); voiceBtn.classList.add('open');
+  }
+  voiceBtn.addEventListener('click', (e) => { e.stopPropagation(); voiceMenu.classList.contains('open') ? closeVoiceMenu() : openVoiceMenu(); });
+  document.addEventListener('click', (e) => { if (!voiceMenu.contains(e.target)) closeVoiceMenu(); });
 
   async function enter() {
     if (on) return;
@@ -137,6 +191,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     area.classList.add('voice-on');
     panel.hidden = false;
     btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true');
+    btn.title = 'Back to typing';
     paintVoices();
     paint({ phase: 'starting' });
     wave.start();
@@ -176,6 +231,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     panel.hidden = true;
     showHeard('');
     btn.classList.remove('active'); btn.setAttribute('aria-pressed', 'false');
+    btn.title = 'Voice mode — talk with this chat';
+    closeVoiceMenu();
     phase = 'off';
   }
 

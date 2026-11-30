@@ -1,24 +1,26 @@
 // wave — voice mode's visualizer, ported from the Companion app's VoiceWave (SwiftUI Canvas)
 // to a 2D canvas: thin strands that pinch to a bright core line and bulge into three lens
-// lobes that swell with the voice. Warm (orange → pink) while you talk, cool (magenta →
-// violet → blue) while Claude speaks, a slow breathe while it works.
+// lobes that swell with the voice, and a slow breathe while it works. Coloured from the
+// theme's graph ramp (Graph 1 → Graph 2, the usage/system graphs' colours): that way round
+// while you talk, reversed while Claude speaks.
 //
-//   const w = createWave(canvas, () => ({ source: 'mic'|'claude'|'working'|'none', level: 0…1 }))
-//   w.start(); w.stop();
+//   const w = createWave(canvas, () => ({ source: 'mic'|'claude'|'working'|'none', level: 0…1 }),
+//                        () => ({ you: [rgb, rgb, rgb], claude: [rgb, rgb, rgb], core: rgb, dark: bool }))
+//   w.start(); w.stop();     (rgb = [r, g, b], each 0…1)
 
 const STRANDS = 18;
 const STEPS = 90;
-const WARM = [[1.0, 0.48, 0.05], [1.0, 0.25, 0.75], [1.0, 0.45, 0.12]];
-const COOL = [[0.95, 0.25, 0.85], [0.48, 0.30, 1.0], [0.25, 0.42, 1.0]];
+const FALLBACK = { you: [[1, 0.34, 0.13], [1, 0.6, 0.27], [1, 0.88, 0.42]], claude: [[1, 0.88, 0.42], [1, 0.6, 0.27], [1, 0.34, 0.13]], core: [1, 1, 1], dark: true };
 
-function createWave(canvas, getState) {
+function createWave(canvas, getState, getPalette = () => FALLBACK) {
   const g = canvas.getContext('2d');
   const smooth = { level: 0, mix: 0, swing: 0, lastT: 0 };
   let raf = 0;
 
+  let pal = FALLBACK;
   function gradient(w, mid, mix) {
     const c = (i, a = 1) => {
-      const [r, gg, b] = WARM[i].map((v, k) => v + (COOL[i][k] - v) * mix);
+      const [r, gg, b] = pal.you[i].map((v, k) => v + (pal.claude[i][k] - v) * mix);
       return `rgba(${Math.round(r * 255)},${Math.round(gg * 255)},${Math.round(b * 255)},${a})`;
     };
     const grad = g.createLinearGradient(0, mid, w, mid);
@@ -39,6 +41,7 @@ function createWave(canvas, getState) {
     g.clearRect(0, 0, cw, ch);
 
     const t = ms / 1000;
+    try { pal = getPalette() || FALLBACK; } catch (_) { pal = FALLBACK; }
     const st = getState() || {};
     let target;
     switch (st.source) {
@@ -81,7 +84,7 @@ function createWave(canvas, getState) {
 
     // strands, each swinging through the lens so they cross and re-form
     g.save();
-    g.globalCompositeOperation = 'lighter';
+    g.globalCompositeOperation = pal.dark ? 'lighter' : 'source-over';   // additive glow only reads on a dark ground
     g.strokeStyle = grad; g.lineWidth = 1;
     for (let s = 0; s < STRANDS; s++) {
       const k = Math.cos((s / STRANDS) * Math.PI * 2 + swing);
@@ -98,10 +101,11 @@ function createWave(canvas, getState) {
     g.beginPath(); g.moveTo(0, mid); g.lineTo(w, mid); g.stroke();
     g.restore();
     g.save();
-    g.globalCompositeOperation = 'lighter';
+    g.globalCompositeOperation = pal.dark ? 'lighter' : 'source-over';
     g.strokeStyle = grad; g.lineWidth = 2;
     g.beginPath(); g.moveTo(0, mid); g.lineTo(w, mid); g.stroke();
-    g.globalAlpha = 0.7; g.strokeStyle = '#fff'; g.lineWidth = 0.8;
+    const [cr, cg, cb] = pal.core.map(v => Math.round(v * 255));
+    g.globalAlpha = 0.7; g.strokeStyle = `rgb(${cr},${cg},${cb})`; g.lineWidth = 0.8;
     g.beginPath(); g.moveTo(0, mid); g.lineTo(w, mid); g.stroke();
     g.restore();
   }

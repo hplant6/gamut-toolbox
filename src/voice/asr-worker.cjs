@@ -41,7 +41,9 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   try { req = JSON.parse(line); } catch (_) { return; }
   const id = req && req.id;
   try {
-    const wave = sherpa.readWave(String(req.wav));
+    // false: no external buffer — Electron's memory sandbox refuses those ("External buffers
+    // are not allowed"); plain Node accepts them, which is why the tests didn't catch it.
+    const wave = sherpa.readWave(String(req.wav), false);
     const stream = recognizer.createStream();
     stream.acceptWaveform({ sampleRate: wave.sampleRate, samples: wave.samples });
     recognizer.decode(stream);
