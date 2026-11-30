@@ -3631,27 +3631,35 @@ function createLoopButton(id) {
   btn.addEventListener('click', async (e) => {
     e.stopPropagation();                                  // the status bar itself interrupts the agent
     if (btn.disabled) return;
-    const s = acpSession(id);
-    if (!s || s.status === 'connecting' || s.status === 'closed' || s.status === 'error') {
-      showToast('Wait for the chat to connect before handing it off.', { duration: 3000 }); return;
-    }
-    let project = '';
-    try { const p = JSON.parse(localStorage.getItem(LS.projects) || '[]').find(x => x.id === s.projectId); project = (p && p.name) || ''; } catch (_) {}
     btn.disabled = true; btn.classList.add('busy');
     let r;
-    try { r = await ipcRenderer.invoke(IPC.LOOP_HANDOFF, { id, project }); }
-    catch (err) { r = { ok: false, error: (err && err.message) || 'Hand-off failed.' }; }
+    try { r = await handOffToLoop(id); }
     finally { btn.disabled = false; btn.classList.remove('busy'); }
-    if (!r || !r.ok) { showToast((r && r.error) || 'Hand-off failed.', { duration: 6000 }); return; }
-    openLoopTab(r.name, s.projectId || '');
-    const pr = r.pr;
-    const what = r.existed ? 'Reattached to the running loop.'
-      : !pr ? 'No PR on this branch yet — type /ship in the terminal to open one and start the loop.'
-      : pr.state === 'OPEN' ? `PR #${pr.number} is open — type /steward in the terminal to start the loop.`
-      : `PR #${pr.number} is ${pr.state.toLowerCase()} — nothing to loop on unless you open a new one (/ship).`;
-    showToast(what, { duration: 9000 });
+    showToast(r.ok ? r.message : r.error, { duration: r.ok ? 9000 : 6000 });
   });
   return btn;
+}
+
+// The hand-off itself (the loop button here, or the phone): fork into the loop's tmux
+// session, open a tab on it, and say which command starts the loop. → { ok, name, message } | { ok:false, error }
+async function handOffToLoop(id) {
+  const s = acpSession(id);
+  if (!s || s.status === 'connecting' || s.status === 'closed' || s.status === 'error') {
+    return { ok: false, error: 'Wait for the chat to connect before handing it off.' };
+  }
+  let project = '';
+  try { const p = JSON.parse(localStorage.getItem(LS.projects) || '[]').find(x => x.id === s.projectId); project = (p && p.name) || ''; } catch (_) {}
+  let r;
+  try { r = await ipcRenderer.invoke(IPC.LOOP_HANDOFF, { id, project }); }
+  catch (err) { r = { ok: false, error: (err && err.message) || 'Hand-off failed.' }; }
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'Hand-off failed.' };
+  openLoopTab(r.name, s.projectId || '');
+  const pr = r.pr;
+  const message = r.existed ? 'Reattached to the running loop.'
+    : !pr ? 'No PR on this branch yet — type /ship in the terminal to open one and start the loop.'
+    : pr.state === 'OPEN' ? `PR #${pr.number} is open — type /steward in the terminal to start the loop.`
+    : `PR #${pr.number} is ${pr.state.toLowerCase()} — nothing to loop on unless you open a new one (/ship).`;
+  return { ok: true, name: r.name, message };
 }
 
 function createStatusKebab() {
@@ -10860,6 +10868,9 @@ ipcRenderer.on(IPC.COMPANION_CTL, async (_, { token, action, args = {} } = {}) =
         renderPtyTabs();
         res = { ok: true };
       }
+    } else if (action === 'handoff') {
+      const r = await handOffToLoop(args.id);
+      res = r.ok ? { ok: true, extra: { loop: r.name, note: r.message } } : r;
     } else if (action === 'switch') res = ctl.switchProject(args.project);
     else if (action === 'server') res = await ctl.server(args.server, args.op);
     else res = { ok: false, error: `Gamut can't do '${action}' from the phone.` };
