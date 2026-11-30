@@ -3361,9 +3361,12 @@ async function spawnAcpSession(id, modelOverride = '', agentKey = 'claude', resu
 
       const reqId = `perm${++acpPermSeq}`;
       send(IPC.ACP_PERMISSION_REQUEST, { id, reqId, kind, title: params.toolCall?.title || '', canAlways: !!allowAlways });
+      const claudeId = acpSessions.get(id)?.sessionId;
+      companionEvent('notification', claudeId, { type: 'permission_prompt', message: `Claude needs your permission to ${PERM_VERBS[kind] || `use the ${kind} tool`}` });
 
       const decision = await new Promise(resolve => acpPermResolvers.set(reqId, { resolve, id }));
       acpPermResolvers.delete(reqId);
+      companionEvent('permission_resolved', claudeId, {});
       if (decision === 'always' && allowAlways) return approve(allowAlways);
       if (decision === 'approve') return approve(allowOnce);
       return sel(rejectOpt);   // deny (or session gone)
@@ -3493,12 +3496,14 @@ async function spawnAcpSession(id, modelOverride = '', agentKey = 'claude', resu
     // bypassPermissions). Advertised by capable agents; absent for the rest.
     const entry = { proc, conn, sessionId, modes, models, agent: agentKey, cwd: (resume && resume.sessionId && resume.cwd) || platform.toWslPath(dir) };   // agent + cwd: ACP_RELOCATE finds the transcript
     acpSessions.set(id, entry);
+    companionRefresh();
     send(IPC.ACP_READY, { id, version: acpVersion, model: acpModel, cwd: acpCwd, agent: agentKey, modes, models });
     conn.closed.then(() => {
       // Guard: a model-switch respawn reuses the id — a stale close from the
       // killed session must not delete the replacement (or report it closed).
       if (acpSessions.get(id) !== entry) return;
       acpSessions.delete(id);
+      companionRefresh();
       denyPendingPerms(id);
       cleanupSessionTerminals(id);
       send(IPC.ACP_CLOSED, { id });
@@ -3645,6 +3650,68 @@ ipcMain.on(IPC.ACP_KILL, (_, { id } = {}) => {
   denyPendingPerms(id);
   cleanupSessionTerminals(id);
 });
+
+// ── Claude Companion (the phone app) ──────────────────────────────
+// The Companion's PC agent (WSL on Windows, native on a Mac) runs a localhost link server;
+// we tell it which Claude sessions our chats run and take the phone's commands for them:
+// a message (typed in through the renderer, exactly as if it came from the composer), Stop,
+// Approve / Deny. Our permission prompts go back so the phone can show and push them.
+const { startCompanionLink } = require('./src/companion-link');
+const PERM_VERBS = { execute: 'run a command', edit: 'edit a file', delete: 'delete files', move: 'move / rename files', fetch: 'fetch a URL' };
+let companionLink = null;
+function companionEvent(kind, claudeId, data) { if (companionLink && claudeId) companionLink.event(kind, claudeId, data); }
+function companionRefresh() { if (companionLink) companionLink.refresh(); }
+
+function gamutIdFor(claudeId) {
+  for (const [id, e] of acpSessions) if (e.sessionId === claudeId) return id;
+  return null;
+}
+
+async function companionCommand({ kind, data = {} }) {
+  const id = gamutIdFor(data.session);
+  const s = id && acpSessions.get(id);
+  if (!s) return { ok: false, error: 'That chat is no longer open in Gamut.' };
+  if (kind === 'prompt') {
+    // photos arrive as paths the agent downloaded (inside WSL on Windows): Claude reads them
+    const paths = Array.isArray(data.paths) ? data.paths : [];
+    const text = [...paths, String(data.text || '')].filter(Boolean).join(' ');
+    if (!text) return { ok: false, error: 'Empty message.' };
+    if (mainWindow && !mainWindow.isDestroyed()) uiSend(IPC.COMPANION_ROUTE, { id, text });
+    else s.conn.prompt({ sessionId: s.sessionId, prompt: [{ type: 'text', text }] }).catch(() => {});
+    return { ok: true };
+  }
+  if (kind === 'interrupt') {
+    try { await s.conn.cancel({ sessionId: s.sessionId }); } catch (_) {}
+    return { ok: true };
+  }
+  if (kind === 'approve' || kind === 'deny') {
+    // the oldest open prompt for this chat — the one Gamut shows on top
+    const hit = [...acpPermResolvers].find(([, r]) => r.id === id);
+    if (!hit) return { ok: false, error: "There's no permission prompt open any more (answered in Gamut?)." };
+    const [reqId, r] = hit;
+    acpPermResolvers.delete(reqId);
+    r.resolve(kind === 'approve' ? 'approve' : 'deny');
+    uiSend(IPC.ACP_PERMISSION_RESOLVED, { id, reqId });
+    return { ok: true };
+  }
+  return { ok: false, error: `Gamut can't do '${kind}' from the phone yet.` };
+}
+
+function startCompanion() {
+  if (companionLink) return;
+  companionLink = startCompanionLink({
+    // the same path on both platforms: inside WSL on Windows, the home folder on a Mac
+    readLinkFile: async () => {
+      const out = await wslExecFile(['bash', '-lc', 'cat ~/.config/claude-companion/link.json 2>/dev/null'], 6000);
+      try { return JSON.parse(out || ''); } catch (_) { return null; }
+    },
+    getSessions: () => [...acpSessions.values()]
+      .filter(e => e.agent === 'claude' && e.sessionId)
+      .map(e => ({ id: e.sessionId, cwd: e.cwd || '' })),
+    onCommand: companionCommand,
+    log: (...a) => console.log('[companion]', ...a),
+  });
+}
 
 // ── IPC: usage (parsed from Claude local transcripts) ─────────────
 let _claudeConfigDirPromise = null;   // cached async resolution (was sync — blocked the UI)
@@ -7076,6 +7143,7 @@ app.whenReady().then(async () => {
   }
 
   createWindow();
+  startCompanion();
   // sysperf sampling is started on demand by the renderer (sysperf-active IPC)
   // when its panel is open, instead of running unconditionally for the app's life.
   setTimeout(() => startupUpdateCheck(), 4000);   // quiet, non-blocking

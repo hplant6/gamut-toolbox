@@ -199,6 +199,7 @@ const IPC = Object.freeze({
   OVERLAY_ACCENT: 'overlay-accent',   // theme's Selection colour → page-tool overlays (renderer → main)
   PICK_SCREENSHOT: 'pick-screenshot',
   PICK_SEND_TO_SESSION: 'pick-send-to-session',
+  COMPANION_ROUTE: 'companion-route',   // main → renderer: a message from the Claude Companion phone app, for one chat
   STATES_FORCE: 'states-force',
   STATES_CLEAR: 'states-clear',
   PICK_START: 'pick-start',

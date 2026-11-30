@@ -10823,6 +10823,11 @@ function routeToSession(sid, text, display = text, images = [], chips = null) {
   return true;
 }
 
+// A message from the Claude Companion phone app: into its chat exactly as if typed here
+ipcRenderer.on(IPC.COMPANION_ROUTE, (_, { id, text } = {}) => {
+  if (id && text) routeToSession(id, text);
+});
+
 // Route pick/screenshot output to the active session
 ipcRenderer.on(IPC.PICK_SEND_TO_SESSION, (_, message) => {
   // Structured payload { text, body, detail, label } → agent gets full `text`,
