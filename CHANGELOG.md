@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Claude chats no longer fail with "Invalid API key" because of a key in your shell profile.** If `~/.zshrc` or `~/.bashrc` exports an `ANTHROPIC_API_KEY` that you told Claude Code not to use, Gamut now leaves it out and uses your Claude login, as Claude Code does in a terminal. If Claude does use a shell key and it's rejected, the error now says where the key came from.
+
 ## [1.24.0] - 2026-12-01
 
 ### Added

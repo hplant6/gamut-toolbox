@@ -3231,9 +3231,10 @@ async function launchClaudeAcp(modelOverride, dir = sessionCwd()) {
   // pointed at WSL's ~/.claude via a UNC path, but its bundled claude.exe is a Bun
   // binary that segfaults (exit 3) on some machines. Probes run async + parallel —
   // sync versions froze the UI for ~14s on every spawn.
-  const [verOut, setOut] = await Promise.all([
+  const [verOut, setOut, cfgOut] = await Promise.all([
     wslExecFile(['bash', '-lc', 'claude --version 2>/dev/null'], 6000),
     wslExecFile(['-e', 'sh', '-c', 'cat ~/.claude/settings.json 2>/dev/null'], 3000),
+    wslExecFile(['-e', 'sh', '-c', 'cat ~/.claude.json 2>/dev/null'], 3000),
   ]);
   const version = (verOut || '').trim().replace(/^Claude\s+Code\s+/i, '').replace(/^v/i, '');
   let model = '';
@@ -3245,11 +3246,34 @@ async function launchClaudeAcp(modelOverride, dir = sessionCwd()) {
   // WSLENV so its value isn't exposed in the process list. Subscription users need none.
   let cmd = 'claude-agent-acp';
   if (modelOverride) cmd = `export ANTHROPIC_MODEL="${modelOverride}"; ${cmd}`;
+  cmd = envApiKeyGuard(cfgOut) + cmd;
   if (sbUrl) cmd = `export STORYBOOK_URL="${sbUrl}"; ${cmd}`;
   const key = process.env.ANTHROPIC_API_KEY;
   const env = key ? { ...process.env, WSLENV: (process.env.WSLENV ? process.env.WSLENV + ':' : '') + 'ANTHROPIC_API_KEY' } : process.env;
   const proc = platform.nixSpawn(['bash', '-lic', cmd], { stdio: ['pipe', 'pipe', 'pipe'], cwd: dir, env });
   return { proc, version, model };
+}
+
+// A shell profile (~/.zshrc, ~/.bashrc) that exports ANTHROPIC_API_KEY makes the adapter
+// use that key instead of the Claude login. Claude Code in a terminal asks once and
+// remembers a "no" in ~/.claude.json (customApiKeyResponses.rejected, each entry the
+// key's last 20 characters); the adapter can't ask, so honour that answer here by
+// unsetting a rejected key inside the login shell. If a key is still set after that,
+// say so on stderr so an auth failure can point at it (ENV_KEY_MARK).
+const ENV_KEY_MARK = '[gamut] env-api-key';
+function envApiKeyGuard(claudeJson) {
+  let rejected = [];
+  try { rejected = JSON.parse(claudeJson || '{}').customApiKeyResponses?.rejected || []; } catch (_) {}
+  rejected = rejected.filter(k => typeof k === 'string' && /^[A-Za-z0-9_-]{20}$/.test(k));   // safe as case patterns
+  let guard = '';
+  if (rejected.length) guard += `case "$(printf %s "$ANTHROPIC_API_KEY" | tail -c 20)" in ${rejected.join('|')}) unset ANTHROPIC_API_KEY;; esac; `;
+  guard += `[ -n "$ANTHROPIC_API_KEY" ] && echo "${ENV_KEY_MARK}" >&2; `;
+  return guard;
+}
+const ENV_KEY_HINT = 'Claude is using the ANTHROPIC_API_KEY set in your shell profile (e.g. ~/.zshrc or ~/.bashrc), not your Claude login. Fix or remove that key, then start a new chat.';
+const AUTH_FAIL_RE = /invalid api key|invalid x-api-key|authentication_error|unauthori[sz]ed|\b401\b/i;
+function withEnvKeyHint(message, usedEnvKey) {
+  return usedEnvKey && AUTH_FAIL_RE.test(String(message || '')) ? `${message} — ${ENV_KEY_HINT}` : message;
 }
 
 // Codex speaks ACP itself. It runs where it's installed — a real
@@ -3369,8 +3393,10 @@ async function spawnAcpSession(id, modelOverride = '', agentKey = 'claude', resu
 
   // Accumulate stderr so we can show it if the process dies early
   let stderrBuf = '';
+  const keyFlag = { env: false, hinted: false };   // ANTHROPIC_API_KEY came from the shell (envApiKeyGuard)
   proc.stderr.on('data', d => {
     const chunk = d.toString();
+    if (chunk.includes(ENV_KEY_MARK)) keyFlag.env = true;
     stderrBuf += chunk;
     if (stderrBuf.length > 65536) stderrBuf = stderrBuf.slice(-65536);   // keep only recent stderr (error report uses the tail)
     console.error('[acp]', chunk.trim());
@@ -3456,7 +3482,14 @@ async function spawnAcpSession(id, modelOverride = '', agentKey = 'claude', resu
           if (changed) send(IPC.ACP_MODEL_CHANGED, { id, currentModelId: next.currentModelId });
         }
       }
-      send(IPC.ACP_UPDATE, { id, update: params.update });
+      // "Invalid API key" from a key the shell profile set: say where it came from, once.
+      let update = params.update;
+      if (keyFlag.env && !keyFlag.hinted && update?.sessionUpdate === 'agent_message_chunk'
+          && update.content?.type === 'text' && AUTH_FAIL_RE.test(update.content.text || '')) {
+        keyFlag.hinted = true;
+        update = { ...update, content: { ...update.content, text: `${update.content.text}\n\n${ENV_KEY_HINT}` } };
+      }
+      send(IPC.ACP_UPDATE, { id, update });
     },
     async createTerminal(params) {
       const termId = `t${++acpTermSeq}`;   // Date.now() collides for same-ms creates, clobbering resolvers
@@ -3561,7 +3594,7 @@ async function spawnAcpSession(id, modelOverride = '', agentKey = 'claude', resu
     connected = true;
     // ACP session modes (Claude Code's permission modes: default/acceptEdits/plan/
     // bypassPermissions). Advertised by capable agents; absent for the rest.
-    const entry = { proc, conn, sessionId, modes, models, agent: agentKey, cwd: (resume && resume.sessionId && resume.cwd) || platform.toWslPath(dir) };   // agent + cwd: ACP_RELOCATE finds the transcript
+    const entry = { proc, conn, sessionId, modes, models, keyFlag, agent: agentKey, cwd: (resume && resume.sessionId && resume.cwd) || platform.toWslPath(dir) };   // agent + cwd: ACP_RELOCATE finds the transcript
     acpSessions.set(id, entry);
     send(IPC.ACP_READY, { id, version: acpVersion, model: acpModel, cwd: acpCwd, agent: agentKey, modes, models });
     conn.closed.then(() => {
@@ -3580,7 +3613,7 @@ async function spawnAcpSession(id, modelOverride = '', agentKey = 'claude', resu
     // initialize reject, which lands here; don't send a second acp-error.
     if (!errorSent) {
       errorSent = true;
-      send(IPC.ACP_ERROR, { id, message: acpErrText(err) });
+      send(IPC.ACP_ERROR, { id, message: withEnvKeyHint(acpErrText(err), keyFlag.env) });
     }
     safeKill(proc);
   }
@@ -3697,7 +3730,7 @@ ipcMain.on(IPC.ACP_PROMPT, async (_, { id, text } = {}) => {
     uiSend(IPC.ACP_DONE, { id, usage: (res && res.usage) || null });
   } catch (err) {
     console.error('[acp] prompt error:', err);
-    uiSend(IPC.ACP_ERROR, { id, message: acpErrText(err) });
+    uiSend(IPC.ACP_ERROR, { id, message: withEnvKeyHint(acpErrText(err), s.keyFlag && s.keyFlag.env) });
   }
 });
 
