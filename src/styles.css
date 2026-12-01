@@ -395,8 +395,9 @@ html, body {
 #btn-project:hover, #project-switch.open #btn-project { background: var(--spec-structural); }   /* shade 3 on hover */
 #btn-project-label { overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
 
-/* Loops pill — in the Views bar where the project pill used to be, same look */
-#btn-loops {
+/* Loops + Storybook pills — in the Views bar where the project pill used to be. Toggles:
+   a small LED switch at the right end slides on (accent LED) while that panel is open. */
+.views-pill {
   -webkit-app-region: no-drag; flex-shrink: 0;
   display: flex; align-items: center; gap: 8px;
   height: 34px; padding: 0 14px 0 13px;
@@ -404,9 +405,28 @@ html, body {
   color: var(--text); font-family: var(--font-mono); font-size: 12px;
   cursor: pointer; transition: background 0.1s; white-space: nowrap; width: auto;
 }
-#btn-loops:hover, #btn-loops.active { background: var(--spec-structural); }   /* shade 3 */
-#btn-loops .lp-icon { display: inline-flex; opacity: 0.7; }
-#btn-loops .lp-icon svg { width: 13px; height: 13px; }
+.views-pill { padding-right: 9px; }
+.views-pill:hover, .views-pill.active { background: var(--spec-structural); }   /* shade 3 */
+.views-pill .lp-icon { display: inline-flex; opacity: 0.7; }
+.views-pill .lp-icon svg { width: 13px; height: 13px; }
+.views-pill.active .lp-icon { opacity: 1; }
+.views-pill .vt-dot { margin: 0; }   /* Storybook hidden from agents */
+/* The switch — the Views-bar .vt-switch look, smaller, inside the pill */
+.pill-sw {
+  position: relative; flex-shrink: 0; margin-left: 2px;
+  width: 26px; height: 12px; border-radius: 7px;
+  background: var(--spec-black);
+}
+.pill-knob {
+  position: absolute; top: 50%; left: 1px;
+  width: 14px; height: 14px; transform: translateY(-50%); border-radius: 50%;
+  background: var(--spec-text-faint);   /* shade 2 */
+  display: flex; align-items: center; justify-content: center;
+  transition: left 0.22s cubic-bezier(0.45,0.05,0.2,1);
+}
+.pill-led { width: 6px; height: 6px; border-radius: 50%; background: transparent; transition: background 0.18s; }
+.views-pill.active .pill-knob { left: calc(100% - 15px); }
+.views-pill.active .pill-led { background: var(--spec-accent); }
 #btn-loops .lp-count { color: var(--spec-text-faint); }
 #btn-loops .lp-badge {
   min-width: 18px; height: 18px; padding: 0 5px; margin-right: -4px;
@@ -1836,6 +1856,7 @@ html, body {
    reads as a heavy dark blob on a pale panel. Lift both toggle families two shades
    (8 → 6) so they sit on the light surface instead of punching through it. */
 :root[data-theme-light] .vt-switch,                 /* LED switch */
+:root[data-theme-light] .pill-sw,                   /* the switch inside the Loops/Storybook pills */
 :root[data-theme-light] .sb-switch,
 :root[data-theme-light] #usage-view-toggle,         /* sliding-thumb segmented track */
 :root[data-theme-light] #sysperf-view-toggle,
@@ -4684,7 +4705,7 @@ html, body {
 }
 #btn-reload:hover { color: var(--spec-text); }
 /* Console toggle (address bar) — same square seat as Reload; error count badge. */
-#btn-console, #btn-storybook {
+#btn-console {
   position: relative; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   width: 34px; min-width: 34px; height: 34px; padding: 0;
@@ -4692,7 +4713,7 @@ html, body {
   color: var(--spec-text-dim); cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
-#btn-console:hover, #btn-console.active, #btn-storybook:hover { color: var(--spec-text); }
+#btn-console:hover, #btn-console.active { color: var(--spec-text); }
 /* Storybook toggle — same seat as the console button; a dot when it's hidden from agents */
 .btn-storybook .vt-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; margin: 0; }
 #sb-bar-storybook, #sb-bar-storybook:hover { position: relative; color: var(--spec-text); background: var(--spec-structural); }   /* pressed: Storybook is showing */

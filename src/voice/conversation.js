@@ -10,8 +10,9 @@
 //   • Tap to send (manualSend() true — the default): a pause doesn't send. Each phrase is
 //     transcribed as you finish it and shown (heard), and nothing goes until you tap; clear()
 //     throws away what's been heard so far. Otherwise a pause sends, as before.
-//   • While the agent works the mic is still listening, but only for "stop"/"cancel"
-//     (anything else is held and sent when the turn ends — like typing ahead).
+//   • While the agent works the mic is off (background noise used to pile up as held text
+//     that had to be cleared); Stop is the on-screen button. It listens again once the
+//     reply has been spoken, or when an approval is read out.
 //   • An approval is read out and answered by voice: "yes/allow/go ahead" or "no/deny".
 //     Anything else is asked once more; the on-screen buttons keep working throughout.
 //   • The mic is never open while it speaks (no hearing itself).
@@ -105,13 +106,8 @@ function createConversation(deps) {
           set('working', { sent: text });
         }
       } else if (phase === 'working') {
-        // Listen for "stop" while it works; hold anything else for afterwards.
-        const text = await listenOnce(myRun);
-        if (myRun !== run) return;
-        if (!text || phase !== 'working') continue;
-        if (STOP.test(text)) { interrupt(); held = ''; continue; }
-        held = held ? held + ' ' + text : text;
-        onPhase({ phase, heard, held });
+        mic.cancel();   // mic off while it works; turnEnded() / permission() open it again
+        return;
       } else {
         return;   // speaking / transcribing handled elsewhere; turnEnded() restarts the loop
       }

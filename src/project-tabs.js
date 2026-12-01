@@ -86,6 +86,7 @@ function init(api) {
       tab.addEventListener('click', (e) => {
         if (e.target.closest('.pt-close')) return;
         if (id !== api.getActiveId()) api.activate(id);
+        api.tabClicked?.();   // Loops / Storybook open → back to the Browser
       });
       tab.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); close(id); } });   // middle-click
       tab.querySelector('.pt-close').addEventListener('click', (e) => { e.stopPropagation(); close(id); });

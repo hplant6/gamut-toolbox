@@ -18,6 +18,7 @@
 const { IPC } = require('../ipc-channels');
 const { ipcRenderer } = require('electron');
 const { VOICES } = require('./voices');
+const { createSfx } = require('./sfx');
 const { createMic } = require('./mic');
 const { createConversation } = require('./conversation');
 const { createWave } = require('./wave');
@@ -68,13 +69,13 @@ const LABEL = {
   starting: 'Starting',
   listening: 'Listening',
   transcribing: 'Getting that down',
-  working: 'Claude is working',
+  working: 'Claude is working · mic off',
   speaking: 'Speaking · tap to skip',
   asking: 'Your answer?',
   failed: 'Problem',
 };
 
-function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission }) {
+function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission, soundsOn = () => true }) {
   const area = document.getElementById('ui-input-area');
   const panel = document.getElementById('voice-panel');
   const btn = document.getElementById('btn-voice-mode');
@@ -94,6 +95,11 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
 
   let on = false, phase = 'off', muted = false, sessionId = null, micLevel = 0, held = '';
   const manual = () => !(voice.settings && voice.settings().sendOnPause);
+
+  // The phone app's interface sounds, for the moments the chat's own alerts don't cover.
+  const sfx = createSfx({ enabled: soundsOn });
+  sfx.preload();
+  const stopAgent = () => { sfx.play('stopped'); interrupt(); };
 
   const mic = createMic({ onLevel: (l) => { micLevel = l; } });
   const wave = createWave(panel.querySelector('.vp-wave'), () => {
@@ -115,12 +121,12 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       if (r && r.error) throw new Error(r.error);
       return (r && r.text) || '';
     },
-    send: (text) => { showHeard(text); sendText(text); setTimeout(() => showHeard(''), 1500); },
+    send: (text) => { sfx.play('sent'); showHeard(text); sendText(text); setTimeout(() => showHeard(''), 1500); },
     speak: (text) => voice.speak(text, { projectId: projectId() }),
     skipSpeech: () => voice.skip(),
     spokenVersion: async (reply) => { const r = await voice.summarize(reply); return (r && r.text) || ''; },
-    interrupt: () => interrupt(),
-    answerPermission: (approve) => { const s = getSession(); if (s) answerPermission(s, approve); },
+    interrupt: stopAgent,
+    answerPermission: (approve) => { sfx.play(approve ? 'approved' : 'denied'); const s = getSession(); if (s) answerPermission(s, approve); },
     manualSend: manual,
     onPhase: (p) => paint(p),
   });
@@ -169,9 +175,12 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (phase !== 'working') held = '';
     clearBtn.hidden = !((phase === 'listening' && manual()) || (phase === 'working' && held));
     if (phase === 'working') closeVoiceMenu();
-    muteBtn.innerHTML = muted ? ICON.micOff : ICON.mic;
-    muteBtn.classList.toggle('on', muted);
-    muteBtn.title = muted ? 'Unmute the microphone' : 'Mute the microphone';
+    const micOff = muted || phase === 'working';   // the mic is off while Claude works
+    muteBtn.innerHTML = micOff ? ICON.micOff : ICON.mic;
+    muteBtn.classList.toggle('on', micOff);
+    muteBtn.disabled = phase === 'working';
+    muteBtn.title = phase === 'working' ? 'The mic is off while Claude works'
+      : muted ? 'Unmute the microphone' : 'Mute the microphone';
     if (p.held) showHeard(p.held);
     if (p.live) showHeard(p.heard || '', p.pieces);   // tap to send: what it has heard so far (cleared → hidden)
   }
@@ -266,9 +275,9 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   btn.addEventListener('click', () => (on ? exit() : enter()));
   endBtn.addEventListener('click', exit);
   ring.addEventListener('click', () => convo.tap());
-  stopBtn.addEventListener('click', () => interrupt());
-  clearBtn.addEventListener('click', () => convo.clear());
-  muteBtn.addEventListener('click', () => { muted = !muted; convo.setMuted(muted); paint({}); });
+  stopBtn.addEventListener('click', stopAgent);
+  clearBtn.addEventListener('click', () => { sfx.play('denied'); convo.clear(); });
+  muteBtn.addEventListener('click', () => { sfx.play('micToggle'); muted = !muted; convo.setMuted(muted); paint({}); });
 
   // ── chat events (from renderer.js) ─────────────────────────────────
   const mine = (s) => on && s && s.id === sessionId;

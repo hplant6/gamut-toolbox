@@ -90,12 +90,19 @@
     <div id="left-panel">
       <!-- Views control bar — skeuomorphic LED toggles (top of the left column) -->
       <div id="views-bar">
-        <!-- Loops pill — opens the Loops panel; the badge counts loops waiting on you -->
-        <button id="btn-loops" title="Loops" aria-pressed="false">
+        <!-- Loops + Storybook pills — toggles: on opens that panel, off goes back to the Browser.
+             The Loops badge counts loops waiting on you. -->
+        <button id="btn-loops" class="views-pill" title="Loops" aria-pressed="false">
           <span class="lp-icon" aria-hidden="true"></span>
           <span class="lp-label">Loops</span>
           <span id="loops-count" class="lp-count" hidden></span>
           <span id="loops-badge" class="lp-badge" hidden></span>
+          <span class="pill-sw" aria-hidden="true"><span class="pill-knob"><span class="pill-led"></span></span></span>
+        </button>
+        <button id="btn-storybook" class="views-pill btn-storybook" title="Storybook" aria-pressed="false">
+          <span class="lp-icon" aria-hidden="true"><svg class="sb-icon" viewBox="0 0 25 25" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0.5 0.5)"><path d="M12 20.5V5"/><path d="M12 20.5c3.5-2 7.5-2 11 0V5c-3.5-2-7.5-2-11 0C8.5 3 4.5 3 1 5v15.5c3.5-2 7.5-2 11 0Z"/></g></svg></span>
+          <span class="lp-label">Storybook</span>
+          <span class="pill-sw" aria-hidden="true"><span class="pill-knob"><span class="pill-led"></span></span></span>
         </button>
         <!-- Legacy project switcher pill — superseded by the app-bar project tabs; hidden, still wired -->
         <div id="project-switch" hidden>
@@ -820,7 +827,6 @@
         </div>
         <button id="btn-reload" title="Reload"><svg viewBox="0 0 18 18" width="15" height="15" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M15.4848 9C15.4848 5.3826 12.5524 2.4502 8.93496 2.4502C6.19775 2.45021 3.85143 4.12921 2.87246 6.51562C2.72573 6.87329 2.31704 7.04419 1.95937 6.89746C1.60171 6.75073 1.43081 6.34204 1.57754 5.98438C2.76456 3.09083 5.6102 1.04982 8.93496 1.0498C13.3256 1.0498 16.8852 4.6094 16.8852 9C16.8852 13.3906 13.3256 16.9502 8.93496 16.9502C6.19864 16.9502 3.7847 15.5674 2.35586 13.4648C2.13862 13.1451 2.2218 12.7095 2.5414 12.4922C2.86117 12.2749 3.29678 12.358 3.51406 12.6777C4.69323 14.4129 6.68147 15.5498 8.93496 15.5498C12.5524 15.5498 15.4848 12.6174 15.4848 9Z"/><path d="M1.7193 2.61163C2.10211 2.55879 2.45533 2.82646 2.50836 3.20929L2.81989 5.46027L5.07086 5.14972C5.45382 5.09678 5.80698 5.36442 5.85993 5.74738C5.91275 6.13014 5.64595 6.48333 5.26325 6.53644L2.31891 6.94367C1.93603 6.9966 1.58289 6.72887 1.52985 6.34601L1.12164 3.4007C1.0688 3.01789 1.33647 2.66467 1.7193 2.61163Z"/></svg></button>
         <button id="btn-console" title="Console (Ctrl+`)" aria-pressed="false"><svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="14" height="12" rx="2.25"/><polyline points="5,7.25 7.5,9.25 5,11.25"/><line x1="9.5" y1="11.25" x2="13" y2="11.25"/></svg><span class="console-badge" hidden></span></button>
-        <button id="btn-storybook" class="btn-storybook" title="Storybook" aria-pressed="false"><svg class="sb-icon" viewBox="0 0 25 25" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0.5 0.5)"><path d="M12 20.5V5"/><path d="M12 20.5c3.5-2 7.5-2 11 0V5c-3.5-2-7.5-2-11 0C8.5 3 4.5 3 1 5v15.5c3.5-2 7.5-2 11 0Z"/></g></svg></button>
         <button id="btn-device" title="Viewport: Default view — click to change"><svg class="device-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18M9 9v12"/><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2Z"/></svg></button>
         <button id="btn-export" title="Export the page as PNG, JPG or PDF (Ctrl+Shift+E) — Shift+click repeats your last export">
           <svg class="export-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0.5 0.5)"><path d="M7 21L15.5 10.5L21 16"/><path d="M9 11C10.1046 11 11 10.1046 11 9C11 7.89543 10.1046 7 9 7C7.89543 7 7 7.89543 7 9C7 10.1046 7.89543 11 9 11Z"/><path d="M21 19L21 5C21 3.89543 20.1046 3 19 3L5 3C3.89543 3 3 3.89543 3 5L3 19C3 20.1046 3.89543 21 5 21L19 21C20.1046 21 21 20.1046 21 19Z"/></g></svg>

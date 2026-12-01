@@ -3303,6 +3303,7 @@ window.__voiceMode = require('./voice/voice-mode').init({
   describe: voiceDescribe,
   sendText: (text) => { uiTextarea.value = text; sendUiMessage(); },
   interrupt: () => interruptActiveSession(),
+  soundsOn: () => Notif.isOn(),   // the same switch as the chat's alert sounds
   answerPermission: (s, approve) => {
     const card = s.permStackEl && s.permStackEl.querySelector('.acp-permission:not(.leaving)');
     card?.querySelector(approve ? '.acp-perm-allow' : '.acp-perm-deny')?.click();
@@ -4972,7 +4973,7 @@ function leftPanelMinWidth() {
   const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
   const gap = parseFloat(cs.gap) || 10;
   const w = (id) => { const el = document.getElementById(id); return el ? el.offsetWidth : 0; };
-  return Math.ceil(pad + w('btn-loops') + w('views-label') + w('views-toggles') + gap * 2 + 6);
+  return Math.ceil(pad + w('btn-loops') + w('btn-storybook') + w('views-label') + w('views-toggles') + gap * 3 + 6);
 }
 
 let dragClientX = 0, dragRaf = 0;
@@ -6713,12 +6714,14 @@ function centerProjectTabs() {
 // and, in an accent badge, how many need you — polled from Loopdeck through main.
 function loopsTab() { return tabsConfig.find(t => t.type === 'loops'); }
 function paintLoopsPill() {
-  const btn = document.getElementById('btn-loops');
-  if (!btn) return;
-  const t = loopsTab();
-  const on = !!t && t.id === activeViewTabId;
-  btn.classList.toggle('active', on);
-  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  for (const [id, type] of [['btn-loops', 'loops'], ['btn-storybook', 'storybook']]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    const t = tabsConfig.find(x => x.type === type);
+    const on = !!t && t.id === activeViewTabId;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
 }
 (function initLoopsPill() {
   const btn = document.getElementById('btn-loops');
@@ -6754,8 +6757,8 @@ function paintLoopsPill() {
 })();
 
 // ── Storybook buttons (address bar + Storybook bar) ────────────────
-// The book icon beside the console button opens the Storybook panel; the same icon in the
-// Storybook bar (shown pressed) goes back to the Browser.
+// The Storybook pill in the Views bar (beside Loops) toggles the Storybook panel; the book
+// icon in the Storybook bar (shown pressed) goes back to the Browser.
 function toggleStorybookPanel() {
   const t = tabsConfig.find(x => x.type === 'storybook');
   if (!t) return;
@@ -14406,6 +14409,8 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     loadProjects,
     getActiveId,
     activate: (id) => activateProjectById(id),
+    // Clicking a project tab while Loops or Storybook is up goes back to the Browser.
+    tabClicked: () => { const t = tabsConfig.find(x => x.id === activeViewTabId); if (t && PILL_VIEW_TYPES.has(t.type)) showBrowserView(); },
     pauseProject: (p) => pauseProjectServers(p),
     sessionsOf: (pid) => [...sessions.values()].filter(s => s.projectId === pid),
     newProject: () => window.__createNewProject?.(),

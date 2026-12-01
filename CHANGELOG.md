@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-01
+
+### Added
+- **Voice mode sounds from Gamut Companion.** Voice mode now uses the phone app's sounds when your words are sent, when you mute or unmute, when you say yes or no to an approval, when Stop goes through, and when you Clear. The chat's existing reply, approval and error sounds are unchanged. All of them follow the notification-sounds switch.
+
+### Changed
+- **Storybook moved next to Loops.** The book icon in the address bar is now a labelled Storybook pill beside the Loops pill in the Views bar. Both pills have a small switch that slides on while their panel is open, so they read as toggles.
+- **Clicking a project tab while Loops or Storybook is open goes back to the Browser.**
+- **Voice mode turns the mic off while Claude works**, so background noise no longer piles up as text you have to clear. It listens again once the reply has been read out, or when an approval needs a yes or no. To stop Claude mid-turn, use the Stop button. Saying "stop" no longer works while it's working.
+
 ## [1.23.1] - 2026-12-01
 
 ### Fixed
