@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-01
+
+### Added
+- **Project tabs.** Every project you open gets a tab across the top of the window, showing whether its chats are working, need approval, have failed or have an unread reply, and whether its servers are up. Use the round **+** to create a new project or reopen one. Closing a tab pauses that project's servers and keeps its chats. The Browser goes back to the page you were on in each project. Shortcuts: Ctrl+T for a new chat, Ctrl+1–9 and Ctrl+Tab to switch tabs, Ctrl+Shift+M for Mission Control.
+- **Voice mode.** The button beside the bookmark swaps the chat box for a voice screen. You talk, the speech is turned into text on this machine, and Claude's answer is read back in a short spoken version in the project's voice. Pauses don't send anything: what you say appears under the mic circle as you go, newest on top, and you tap the circle to send. **Clear** throws away what it has heard. Approvals are read out and can be answered with "yes" or "no", and saying "stop" interrupts the agent. Settings → Voice… has a "send when I pause" switch if you'd rather it send by itself. The voice and speech-recognition models download the first time you use them.
+- **Spoken updates.** Chats you aren't looking at say out loud when they finish, need approval or fail, in their project's voice. Pick which events speak in Settings → Voice….
+- **Console drawer.** The Console opens as a resizable drawer under the page, from the console button in the address bar or with Ctrl+`. The console button shows a badge with the number of errors.
+- **Loops pill.** Loops sits at the left of the Browser's toolbar, with a badge counting the loops that need you, read from Loopdeck.
+
+### Changed
+- **Switching projects keeps servers running**, k3d clusters included, so moving between projects is instant. If the project you switch to needs a port that another project is using, a notice says which one and offers to hand the port over. A Mission Control switch brings back the old stop-on-switch behaviour.
+- **Storybook opens from a book icon** beside the console button, and the viewport menu is a single icon button. The Storybook setup screen has a button back to the Browser.
+
+### Removed
+- The Figma, Changes and Code Viewer panels, custom URL tabs, the Edit Tabs dialog and the ⋯ panel menu.
+
 ## [1.22.0] - 2026-11-13
 
 ### Added
