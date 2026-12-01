@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.23.1] - 2026-12-01
+
+### Fixed
+- **Voice mode on macOS.** The Mac app was refused the microphone without ever being asked, and didn't appear under Privacy & Security → Microphone. It now asks for the microphone the first time you open voice mode.
+
 ## [1.23.0] - 2026-12-01
 
 ### Added

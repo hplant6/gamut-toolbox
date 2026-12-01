@@ -13,5 +13,9 @@
   <!-- Allow loading the unpacked node-pty .node from asarUnpack. -->
   <key>com.apple.security.cs.disable-library-validation</key>
   <true/>
+  <!-- Voice mode. Under the hardened runtime, macOS denies the microphone
+       outright (no prompt, askForMediaAccess → false) without this. -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>
