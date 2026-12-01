@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.25.1] - 2026-12-01
+
+### Fixed
+- **Voice mode keeps everything you say until you tap to send, however long you pause.** Before, words could be dropped after a pause, especially if you spoke softly when you started again, or if you were already talking when the mic opened. It still transcribes as you go, but it only splits the recording in the silent gaps, so nothing is cut off. If "Send when I pause" is on, a pause still sends.
+
 ## [1.25.0] - 2026-12-01
 
 ### Added
