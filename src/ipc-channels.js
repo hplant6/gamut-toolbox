@@ -240,6 +240,7 @@ const IPC = Object.freeze({
   VOICE_SUMMARIZE: 'voice-summarize',               // invoke { kind: speak|announce, reply, steps, backend, apiKey } → { text, via }
   VOICE_WARM: 'voice-warm',                         // voice mode opening: load the ears + the local summary model
   VOICE_MIC_ACCESS: 'voice-mic-access',             // invoke → true when the OS lets us use the microphone (macOS asks)
+  LOOP_START_PR: 'loop-start-pr',                   // invoke { pr } → Loopdeck /api/start → { ok, name, cwd, pr, note, existed } | { ok:false, error }
   LOOPS_SUMMARY: 'loops-summary',                   // invoke → { up, total, you } from Loopdeck, for the Loops pill's badge
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)
   SHOW_PROJECT_TAB_MENU: 'show-project-tab-menu',   // right-click a project tab → native menu (close / close others)

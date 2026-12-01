@@ -2473,7 +2473,12 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
         view._loopdeckLinks = true;
         view.webContents.setWindowOpenHandler(({ url: u }) => {
           const m = /^gamut:\/\/attach\/(loop-[A-Za-z0-9_-]+)(?:\?cwd=(.*))?$/.exec(u);
-          if (m) uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '' });
+          if (m) {
+            // The click happened in this view, so it holds keyboard focus — hand it back
+            // to the window, or the loop's terminal opens deaf to arrows and Enter.
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
+            uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '' });
+          }
           else if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
           return { action: 'deny' };
         });
@@ -2525,6 +2530,27 @@ ipcMain.handle(IPC.LOOPS_SUMMARY, async (_e, { start } = {}) => {
     you: loops.filter(l => l.phase && l.phase.you).length,
     first: (loops.find(l => l.phase && l.phase.you) || {}).phase?.label || '',
   };
+});
+// The + beside the Loops pill: Loopdeck does the work (fetch, worktree, tmux, Claude) —
+// main only makes sure it's running and relays the answer.
+ipcMain.handle(IPC.LOOP_START_PR, async (_e, { pr } = {}) => {
+  if (typeof pr !== 'string' || !pr.trim() || pr.length > 300) return { ok: false, error: 'Paste a PR link.' };
+  if (!(await loopdeckUp())) { await ensureLoopdeck().catch(() => {}); if (!(await loopdeckUp())) return { ok: false, error: 'Loopdeck isn\'t running (~/loopdeck) — open the Loops panel to start it.' }; }
+  return new Promise(resolve => {
+    const req = require('http').request(`http://127.0.0.1:4777/api/start?pr=${encodeURIComponent(pr.trim())}`,
+      { method: 'POST', timeout: 300000, headers: { 'X-Loopdeck': '1' } }, res => {
+        let body = ''; res.setEncoding('utf8');
+        res.on('data', c => { if (body.length < 4e6) body += c; });
+        res.on('end', () => {
+          let j = null; try { j = JSON.parse(body); } catch (_) {}
+          if (res.statusCode !== 200 || !j) return resolve({ ok: false, error: (j && j.error) || `Loopdeck answered ${res.statusCode}` });
+          resolve({ ok: true, ...(j.started || {}) });
+        });
+      });
+    req.on('error', err => resolve({ ok: false, error: err.message }));
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'Loopdeck took too long — check the Loops panel.' }); });
+    req.end();
+  });
 });
 function ensureLoopdeck() {
   if (_loopdeckStarting) return _loopdeckStarting;
@@ -3692,6 +3718,12 @@ ipcMain.handle(IPC.LOOP_HANDOFF, async (_, { id, project } = {}) => {
   const sbUrl = storybookUrlFor(e.cwd) || '';
   // Every value goes in single-quoted; the script travels base64 (safe through wsl.exe's
   // re-parse) and is read from stdin — so each command inside gets </dev/null.
+  // The fork gets its own fixed session id (@loop_sid on the tmux session), so a loop
+  // whose Claude exited — or never started — is brought back with `claude --resume` of
+  // exactly that conversation: here when the loop button is clicked again, and from
+  // Loopdeck's Restart. The PR the branch had at hand-off is pinned as @loop_pr.
+  // `claude` is waited for briefly: an auto-update swaps its symlink, and a loop started
+  // in that moment died with "claude: not found".
   const script = `
 cwd=${shq(e.cwd)}; sid=${shq(e.sessionId)}; proj=${shq(project || '')}; sb=${shq(sbUrl)}
 command -v tmux >/dev/null 2>&1 || { echo "ERR notmux"; exit 0; }
@@ -3699,25 +3731,46 @@ cd "$cwd" 2>/dev/null || { echo "ERR nocwd"; exit 0; }
 br=$(git branch --show-current 2>/dev/null </dev/null)
 [ -n "$proj" ] || proj=$(basename "$cwd")
 name=$(printf 'loop-%s-%s' "$proj" "\${br:-nobranch}" | tr -c 'A-Za-z0-9_-' '-' | cut -c1-80)
-pr=$(gh pr view --json number,state -q '"\\(.number) \\(.state)"' 2>/dev/null </dev/null || true)
-if tmux has-session -t "=$name" 2>/dev/null </dev/null; then echo "EXISTS $name $pr"; exit 0; fi
+pr=$(gh pr view --json number,state,url -q '"\\(.number) \\(.state) \\(.url)"' 2>/dev/null </dev/null || true)
 sbx=; [ -n "$sb" ] && sbx="export STORYBOOK_URL=$(printf %q "$sb");"
-inner=$(printf 'export PATH="$HOME/.local/bin:$PATH"; %s exec claude --resume %q --fork-session --permission-mode auto -n %q' "$sbx" "$sid" "loop: \${br:-$proj}")
+wait='for i in 1 2 3 4 5 6 7 8 9 10; do command -v claude >/dev/null && break; sleep 1; done;'
+if tmux has-session -t "=$name" 2>/dev/null </dev/null; then
+  dead=$(tmux display-message -p -t "=$name:" '#{pane_dead}' 2>/dev/null </dev/null)
+  [ "$dead" = 1 ] || { echo "EXISTS $name $pr"; exit 0; }
+  lsid=$(tmux show-options -qv -t "=$name:" @loop_sid 2>/dev/null </dev/null)
+  if [ -n "$lsid" ] && ls "$HOME"/.claude/projects/*/"$lsid".jsonl >/dev/null 2>&1; then
+    inner=$(printf 'export PATH="$HOME/.local/bin:$PATH"; %s %s exec claude --resume %q --permission-mode auto' "$sbx" "$wait" "$lsid")
+  else
+    # Never got as far as a conversation of its own — fork the chat again, same id.
+    [ -n "$lsid" ] || { lsid=$(cat /proc/sys/kernel/random/uuid); tmux set-option -t "=$name:" @loop_sid "$lsid" </dev/null; }
+    inner=$(printf 'export PATH="$HOME/.local/bin:$PATH"; %s %s exec claude --resume %q --fork-session --session-id %q --permission-mode auto -n %q' "$sbx" "$wait" "$sid" "$lsid" "loop: \${br:-$proj}")
+  fi
+  tmux respawn-pane -k -t "=$name:" -c "$cwd" bash -lc "$inner" </dev/null || { echo "ERR tmux"; exit 0; }
+  echo "RESTARTED $name $pr"; exit 0
+fi
+lsid=$(cat /proc/sys/kernel/random/uuid)
+inner=$(printf 'export PATH="$HOME/.local/bin:$PATH"; %s %s exec claude --resume %q --fork-session --session-id %q --permission-mode auto -n %q' "$sbx" "$wait" "$sid" "$lsid" "loop: \${br:-$proj}")
 tmux new-session -d -s "$name" -x 200 -y 50 -c "$cwd" bash -lc "$inner" </dev/null || { echo "ERR tmux"; exit 0; }
 tmux set-option -w -t "=$name:" remain-on-exit on >/dev/null 2>&1 </dev/null
+tmux set-option -t "=$name:" @loop_sid "$lsid" </dev/null
+tmux set-option -t "=$name:" @loop_chat "$sid" </dev/null
+set -- $pr
+[ -n "$1" ] && tmux set-option -t "=$name:" @loop_pr "$1" </dev/null
+[ -n "$3" ] && tmux set-option -t "=$name:" @loop_pr_url "$3" </dev/null
 echo "STARTED $name $pr"
 `;
   const b64 = Buffer.from(script).toString('base64');
   const out = ((await wslExecFile(['bash', '-lc', `echo ${b64} | base64 -d | bash`], 20000)) || '').trim();
-  const line = out.split('\n').filter(l => /^(STARTED|EXISTS|ERR) /.test(l)).pop() || '';
-  const [tag, name, num, state] = line.split(/\s+/);
+  const line = out.split('\n').filter(l => /^(STARTED|EXISTS|RESTARTED|ERR) /.test(l)).pop() || '';
+  const [tag, name, num, state, url] = line.split(/\s+/);
   if (tag === 'ERR') {
     const why = { notmux: 'tmux isn\'t installed — install it (WSL: sudo apt install tmux · macOS: brew install tmux) and try again.',
                   nocwd: 'The chat\'s folder no longer exists.', tmux: 'tmux couldn\'t start the session.' }[name];
     return { ok: false, error: why || 'Hand-off failed.' };
   }
   if (!name) return { ok: false, error: 'Hand-off failed — no response from the shell.' };
-  return { ok: true, name, existed: tag === 'EXISTS', pr: num ? { number: +num, state: state || '' } : null };
+  return { ok: true, name, existed: tag === 'EXISTS', restarted: tag === 'RESTARTED',
+           pr: num ? { number: +num, state: state || '', url: url || '' } : null };
 });
 
 ipcMain.on(IPC.ACP_PROMPT, async (_, { id, text } = {}) => {

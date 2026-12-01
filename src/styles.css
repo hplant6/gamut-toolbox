@@ -428,6 +428,10 @@ html, body {
 .views-pill.active .pill-knob { left: calc(100% - 15px); }
 .views-pill.active .pill-led { background: var(--spec-accent); }
 #btn-loops .lp-count { color: var(--spec-text-faint); }
+/* The + beside Loops: a round icon-only pill (no switch) */
+.views-pill-add { width: 34px; padding: 0; justify-content: center; margin-left: -4px; color: var(--spec-text-faint); }
+.views-pill-add:hover { color: var(--text); }
+#loop-pr-status.bad { color: var(--spec-danger, #e5675f); }
 #btn-loops .lp-badge {
   min-width: 18px; height: 18px; padding: 0 5px; margin-right: -4px;
   display: inline-flex; align-items: center; justify-content: center;

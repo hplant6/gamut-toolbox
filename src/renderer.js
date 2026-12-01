@@ -3643,9 +3643,22 @@ const LOOP_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" s
   '<path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6"/><path d="M2.5 2v3h3"/><path d="M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9"/><path d="M13.5 14v-3h-3"/></svg>';
 // A tab attached to a loop's tmux session — reusing one that's already open for it.
 function openLoopTab(name, projectId) {
+  const id = openLoopTabInner(name, projectId);
+  // Type straight into the loop (its trust prompt / question wants arrows + Enter).
+  const focus = () => { const t = sessions.get(id); if (t && t.term) t.term.focus(); };
+  requestAnimationFrame(focus); setTimeout(focus, 300);
+  return id;
+}
+function openLoopTabInner(name, projectId) {
   const attach = `tmux attach -t '=${name}'`;
   const open = [...sessions.values()].find(x => x.type !== 'acp' && x.command === attach);
-  if (open) { switchSession(open.id); return open.id; }
+  if (open) {
+    // Re-attach rather than just switching: the tab's attach may have ended ("Session
+    // ended") when the loop's Claude exited or was restarted. Attaching again is harmless
+    // for a live loop — tmux redraws the screen.
+    ipcRenderer.send(IPC.PTY_RESTART, { id: open.id, command: attach, cwd: projectDirFor(open.projectId) });
+    switchSession(open.id); return open.id;
+  }
   return createSession(`Loop · ${name.replace(/^loop-/, '')}`, attach, false, false, undefined, projectId);
 }
 
@@ -3685,10 +3698,12 @@ function createLoopButton(id) {
     if (!r || !r.ok) { showToast((r && r.error) || 'Hand-off failed.', { duration: 6000 }); return; }
     openLoopTab(r.name, s.projectId || '');
     const pr = r.pr;
-    const what = r.existed ? 'Reattached to the running loop.'
-      : !pr ? 'No PR on this branch yet — type /ship in the terminal to open one and start the loop.'
+    const lead = r.existed ? 'Reattached to the running loop. '
+      : r.restarted ? 'The loop had stopped — restarted it with its conversation. ' : '';
+    const what = r.existed ? lead.trim()
+      : lead + (!pr ? 'No PR on this branch — type /ship in the terminal to open one. (To loop on an existing PR, paste it into Loopdeck instead.)'
       : pr.state === 'OPEN' ? `PR #${pr.number} is open — type /steward in the terminal to start the loop.`
-      : `PR #${pr.number} is ${pr.state.toLowerCase()} — nothing to loop on unless you open a new one (/ship).`;
+      : `PR #${pr.number} is ${pr.state.toLowerCase()} — nothing to loop on unless you open a new one (/ship).`);
     showToast(what, { duration: 9000 });
   });
   return btn;
@@ -6754,6 +6769,59 @@ function paintLoopsPill() {
   window.addEventListener('focus', () => pollLoops());
   window.__pollLoops = pollLoops;
   pollLoops();
+})();
+
+// ── + beside Loops: loop on a pasted PR ────────────────────────────
+// Loopdeck (main → /api/start) checks the PR's branch out and starts Claude in a loop-*
+// tmux session; the session then opens here like any loop. A PR link on the clipboard
+// is filled in for you.
+(function initLoopPr() {
+  const btn = document.getElementById('btn-loop-pr');
+  const modal = document.getElementById('loop-pr-modal');
+  const input = document.getElementById('loop-pr-input');
+  const status = document.getElementById('loop-pr-status');
+  const go = document.getElementById('loop-pr-confirm');
+  if (!btn || !modal || !input) return;
+  const PR_RE = /github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
+  let busy = false;
+  const say = (t, bad) => { status.hidden = !t; status.textContent = t || ''; status.classList.toggle('bad', !!bad); };
+  const close = () => { if (!busy) modal.classList.remove('open'); };
+  btn.addEventListener('click', () => {
+    let clip = '';
+    try { clip = require('electron').clipboard.readText() || ''; } catch (_) {}
+    const m = PR_RE.exec(clip);
+    input.value = m ? 'https://' + m[0] : '';
+    say('');
+    modal.classList.add('open');
+    setTimeout(() => { input.focus(); input.select(); }, 30);
+  });
+  async function start() {
+    const pr = input.value.trim();
+    if (busy || !pr) return;
+    busy = true; go.disabled = true; input.disabled = true;
+    say('Fetching the branch and starting Claude — on a big repo this takes a minute…');
+    let r;
+    try { r = await ipcRenderer.invoke(IPC.LOOP_START_PR, { pr }); }
+    catch (err) { r = { ok: false, error: (err && err.message) || 'Couldn\'t start the loop.' }; }
+    busy = false; go.disabled = false; input.disabled = false;
+    if (!r || !r.ok) { say((r && r.error) || 'Couldn\'t start the loop.', true); return; }
+    modal.classList.remove('open');
+    if (r.queued) { showToast('Queued on the other machine.', { duration: 6000 }); return; }
+    ipcRenderer.emit(IPC.LOOP_OPEN, null, { name: r.name, cwd: r.cwd || '' });
+    const what = r.pr ? `#${r.pr.number} ${r.pr.title}` : r.name;
+    showToast(r.existed ? `Already looping on ${what} — opened it.`
+      : `Loop started for ${what}. Answer any trust prompt, then type /steward.${r.note ? ' ' + r.note : ''}`, { duration: 10000 });
+    window.__pollLoops?.();
+  }
+  go.addEventListener('click', start);
+  document.getElementById('loop-pr-cancel').addEventListener('click', close);
+  document.getElementById('loop-pr-close').addEventListener('click', close);
+  modal.addEventListener('mousedown', e => { if (e.target === modal) close(); });
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); start(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  });
 })();
 
 // ── Storybook buttons (address bar + Storybook bar) ────────────────
