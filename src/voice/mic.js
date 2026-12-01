@@ -8,6 +8,12 @@
 //   • it ends after END_SILENCE_MS below ROOM+6 dB, or MAX_MS in total
 //   • nothing said within NO_SPEECH_MS → resolves null (the caller just listens again)
 // Chromium's echo cancellation, noise suppression and auto gain are on.
+//
+// Manual mode (listen({ manual: true, onSegment })) never ends on a pause: you send by tapping.
+// Each phrase (speech up to a pause) is handed to onSegment as it finishes, so it can be
+// transcribed while you keep talking; finishNow() resolves { tail } with whatever was being
+// said at the time (or null), cancel() resolves null, and clear() throws away the phrase in
+// progress and keeps listening.
 
 const RATE = 16000;
 const CALIBRATE_MS = 400;
@@ -16,6 +22,7 @@ const END_SILENCE_MS = 1200;
 const MAX_MS = 45000;
 const NO_SPEECH_MS = 20000;
 const PRE_ROLL_MS = 300;   // keep a little audio from before speech was detected (first syllable)
+const MANUAL_MAX_MS = 10 * 60 * 1000;   // manual mode: past this it sends by itself
 
 const dbfs = (block) => {
   let sum = 0;
@@ -75,12 +82,23 @@ function createMic({ onLevel = () => {} } = {}) {
       } else {
         // not talking yet: keep only the pre-roll window
         if (L.blocks.length > 20) L.blocks.splice(0, L.blocks.length - 20);
-        if (L.elapsed > NO_SPEECH_MS) finish(null);
+        if (L.manual) { if (L.elapsed > MANUAL_MAX_MS) finish({ tail: null }); }
+        else if (L.elapsed > NO_SPEECH_MS) finish(null);
       }
       return;
     }
     L.silence = db < L.room + KEEP_DB ? L.silence + ms : 0;
     L.spoken += ms;
+    if (L.manual) {
+      // A pause ends the phrase, not the listen: hand it over and wait for the next one.
+      if (L.silence >= END_SILENCE_MS || L.spoken >= MAX_MS) {
+        const seg = samples(L);
+        L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
+        try { L.onSegment && L.onSegment(seg); } catch (_) {}
+      }
+      if (L.elapsed > MANUAL_MAX_MS) finish({ tail: L.speaking ? samples(L) : null });
+      return;
+    }
     if (L.silence >= END_SILENCE_MS || L.spoken >= MAX_MS) finish(samples(L));
   }
 
@@ -102,12 +120,12 @@ function createMic({ onLevel = () => {} } = {}) {
 
   // Record one utterance. Resolves a Float32Array of 16 kHz samples, or null when nothing
   // was said (or the listen was cancelled). onStart fires when speech is first detected.
-  async function listen({ onStart } = {}) {
+  async function listen({ onStart, manual = false, onSegment } = {}) {
     await open();
     if (ctx.state === 'suspended') await ctx.resume();
     cancel();
     return new Promise((resolve) => {
-      listening = { blocks: [], cal: [], room: null, elapsed: 0, spoken: 0, silence: 0, speaking: false, onStart, resolve };
+      listening = { blocks: [], cal: [], room: null, elapsed: 0, spoken: 0, silence: 0, speaking: false, onStart, manual, onSegment, resolve };
     });
   }
 
@@ -115,12 +133,19 @@ function createMic({ onLevel = () => {} } = {}) {
   function finishNow() {
     const L = listening;
     if (!L) return;
-    finish(L.speaking ? samples(L) : null);
+    const tail = L.speaking ? samples(L) : null;
+    finish(L.manual ? { tail } : tail);
+  }
+  // Manual mode: drop the phrase in progress, keep listening.
+  function clear() {
+    const L = listening;
+    if (!L) return;
+    L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
   }
   function cancel() { finish(null); }
   function setMuted(v) { muted = !!v; if (muted) onLevel(0); }
 
-  return { open, close, listen, finishNow, cancel, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
+  return { open, close, listen, finishNow, cancel, clear, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
 }
 
 module.exports = { createMic, RATE };

@@ -26,6 +26,7 @@ const DEFAULTS = {
   onApproval: true,
   onError: true,
   quietWhenWatching: true,     // a chat you're looking at doesn't announce itself
+  sendOnPause: false,          // voice mode: off = you tap to send (long pauses are fine); on = a pause sends
   summaries: 'auto',           // auto (local → haiku → plain) | local | haiku | plain
   projectVoices: {},           // projectId → voice id
 };
@@ -253,7 +254,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     spd.addEventListener('input', () => { paintSlider(spd); settings.speed = +spd.value / 100; saveSettings(settings); });
 
     // Small on/off switches: which events speak, wording, quiet rule.
-    [['voice-say-project', 'sayProject'], ['voice-on-finished', 'onFinished'], ['voice-on-approval', 'onApproval'], ['voice-on-error', 'onError'], ['voice-quiet-watching', 'quietWhenWatching']]
+    [['voice-say-project', 'sayProject'], ['voice-on-finished', 'onFinished'], ['voice-on-approval', 'onApproval'], ['voice-on-error', 'onError'], ['voice-quiet-watching', 'quietWhenWatching'], ['voice-send-on-pause', 'sendOnPause']]
       .forEach(([id, key]) => {
         const el = $(id); if (!el) return;
         el.addEventListener('click', () => { settings[key] = !settings[key]; saveSettings(settings); paintSwitch(id, settings[key]); });
@@ -290,6 +291,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     paintSwitch('voice-on-approval', settings.onApproval);
     paintSwitch('voice-on-error', settings.onError);
     paintSwitch('voice-quiet-watching', settings.quietWhenWatching);
+    paintSwitch('voice-send-on-pause', settings.sendOnPause);
     setStatus('');
     refreshEngine();
     modalCtl.open();

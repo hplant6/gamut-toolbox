@@ -248,6 +248,7 @@
         <div id="composer-chips"></div>
         <!-- Voice mode (src/voice/voice-mode.js): replaces the text input while it's on -->
         <div id="voice-panel" hidden>
+          <div class="vp-label">STARTING</div>
           <div class="vp-stage">
             <canvas class="vp-wave" aria-hidden="true"></canvas>
             <button class="vp-ring" type="button" aria-label="Send">
@@ -255,8 +256,7 @@
               <span class="vp-ring-icon"></span>
             </button>
           </div>
-          <div class="vp-label">STARTING</div>
-          <div class="vp-heard" hidden></div>
+          <div class="vp-heard" aria-live="polite"></div>
         </div>
         <div id="ui-footer">
           <div id="mode-wrap" style="display:none">
@@ -276,6 +276,7 @@
           </div>          <span class="ui-hint">Enter to Send &nbsp;·&nbsp; Ctrl + 1-9 Pick Option &nbsp;·&nbsp; / Commands</span>
           <span id="save-prompt-tag">saved</span>
           <button id="vp-stop" class="vp-foot vp-fbtn" type="button" title="Stop the agent" hidden></button>
+          <button id="vp-clear" class="vp-foot vp-fbtn vp-fbtn-text" type="button" title="Clear what it has heard" hidden>Clear</button>
           <button id="vp-mute" class="vp-foot vp-fbtn" type="button" title="Mute the microphone"></button>
           <button id="btn-voice-mode" type="button" title="Voice mode — talk with this chat" aria-pressed="false"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 7.5v3M6 5v8M9 3v12M12 5.5v7M15 7.5v3"/></svg></button>
           <button id="btn-save-prompt" title="Save as prompt">
@@ -852,6 +853,8 @@
         <!-- Setup state -->
         <div id="sb-setup">
           <div class="sb-inner">
+            <!-- Always there: with no Storybook running there's no Storybook bar, so this is the way back -->
+            <button id="sb-to-browser" class="sb-to-browser" type="button" title="Back to the Browser"><svg viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.5 6.5 9l4.5 4.5"/></svg>Browser</button>
             <button id="sb-back" class="sb-back-btn" hidden><svg viewBox="0 0 18 18" width="14" height="14" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M15.0498 10.75C15.0498 9.06558 13.6844 7.70018 12 7.70018H2.25C1.8634 7.70018 1.5498 7.38658 1.5498 6.99998C1.5498 6.61339 1.8634 6.29979 2.25 6.29979H12C14.4576 6.29979 16.4502 8.29239 16.4502 10.75C16.4502 13.2076 14.4576 15.2002 12 15.2002H8.25C7.8634 15.2002 7.5498 14.8866 7.5498 14.5C7.5498 14.1134 7.8634 13.7998 8.25 13.7998H12C13.6844 13.7998 15.0498 12.4344 15.0498 10.75Z"/><path d="M5.25488 3.00486C5.52824 2.73149 5.97174 2.73149 6.24511 3.00486C6.51848 3.27823 6.51848 3.72173 6.24511 3.99509L3.24023 6.99998L6.24511 10.0049C6.51848 10.2782 6.51848 10.7217 6.24511 10.9951C5.97174 11.2685 5.52824 11.2685 5.25488 10.9951L1.75488 7.49509C1.48151 7.22173 1.48151 6.77823 1.75488 6.50486L5.25488 3.00486Z"/></svg>Back to Storybook</button>
             <div class="es-hero">
               <canvas id="sb-fx" class="es-fx" aria-hidden="true"></canvas>
@@ -1596,6 +1599,7 @@
         <div class="ua-field"><span class="ua-flabel">Speak on errors and usage limits</span><button id="voice-on-error" class="vt-switch" role="switch" aria-checked="false" title=""><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Start with the project name</span><button id="voice-say-project" class="vt-switch" role="switch" aria-checked="false" title="“mono: …” — and the chat name when a project has several"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Quiet for the chat on screen</span><button id="voice-quiet-watching" class="vt-switch" role="switch" aria-checked="false" title="Skip updates from the chat you’re looking at while Gamut is focused (approvals still speak)"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field"><span class="ua-flabel">Voice mode: send when I pause</span><button id="voice-send-on-pause" class="vt-switch" role="switch" aria-checked="false" title="Off: nothing is sent until you tap the mic ring, so you can pause to think. On: a pause of about a second sends what you said."><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field">
           <label class="ua-flabel" for="voice-summaries">Summaries from</label>
           <select id="voice-summaries" class="ua-select">

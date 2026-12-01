@@ -6762,6 +6762,7 @@ function toggleStorybookPanel() {
   if (t.id === activeViewTabId) showBrowserView(); else activateViewTab(t.id);
 }
 document.querySelectorAll('.btn-storybook').forEach(b => b.addEventListener('click', toggleStorybookPanel));
+document.getElementById('sb-to-browser')?.addEventListener('click', showBrowserView);
 
 renderViewTabs();
 activateViewTab(activeViewTabId, true);

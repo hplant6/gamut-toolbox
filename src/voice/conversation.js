@@ -7,6 +7,9 @@
 // so it runs (and is tested) without audio or the DOM.
 //
 //   • Tap the ring: while listening it sends now; while speaking it skips.
+//   • Tap to send (manualSend() true — the default): a pause doesn't send. Each phrase is
+//     transcribed as you finish it and shown (heard), and nothing goes until you tap; clear()
+//     throws away what's been heard so far. Otherwise a pause sends, as before.
 //   • While the agent works the mic is still listening, but only for "stop"/"cancel"
 //     (anything else is held and sent when the turn ends — like typing ahead).
 //   • An approval is read out and answered by voice: "yes/allow/go ahead" or "no/deny".
@@ -27,7 +30,8 @@ function createConversation(deps) {
     spokenVersion,       // async (reply) → text
     interrupt,           // () → void   (stop the agent)
     answerPermission,    // (approve: boolean) → void
-    onPhase = () => {},  // ({ phase, heard, error })
+    manualSend = () => true,   // () → boolean: tap to send instead of sending on a pause
+    onPhase = () => {},  // ({ phase, heard, error, live })
   } = deps;
 
   let phase = 'off';
@@ -37,6 +41,8 @@ function createConversation(deps) {
   let asked = 0;
   let run = 0;            // bumps on stop(): late async results from before are dropped
   let loopingRun = -1;    // only one listening loop per run (two would cancel each other's listen forever)
+  let pieces = [];        // tap-to-send: the phrases transcribed so far
+  let clearGen = 0;       // bumps on clear(): transcriptions still on their way are dropped
 
   const set = (p, extra = {}) => { phase = p; onPhase({ phase, heard, ...extra }); };
 
@@ -52,6 +58,33 @@ function createConversation(deps) {
     return text;
   }
 
+  // Tap to send: listen until the tap, transcribing each phrase as it ends.
+  async function listenManual(myRun) {
+    pieces = [];
+    let chain = Promise.resolve();
+    const addSeg = (seg) => {
+      const g = clearGen;
+      chain = chain.then(async () => {
+        let t = '';
+        try { t = String(await transcribe(seg) || '').trim(); } catch (_) { t = ''; }
+        if (myRun !== run || g !== clearGen || !t) return;
+        pieces.push(t);
+        heard = pieces.join(' ');
+        onPhase({ phase, heard, pieces: [...pieces], live: true });
+      });
+    };
+    const r = await mic.listen({ manual: true, onSegment: addSeg, onStart: () => { if (myRun === run) onPhase({ phase, heard, speaking: true }); } });
+    if (myRun !== run || !r) return null;
+    set('transcribing');
+    if (r.tail) addSeg(r.tail);
+    await chain;
+    if (myRun !== run) return null;
+    const text = pieces.join(' ').trim();
+    pieces = []; heard = '';
+    if (phase === 'transcribing') set('listening', { heard: '', live: true });
+    return text;
+  }
+
   // The listening loop for one turn of yours.
   async function loop(myRun) {
     if (loopingRun === myRun) return;
@@ -61,7 +94,7 @@ function createConversation(deps) {
   async function loopBody(myRun) {
     while (myRun === run && phase !== 'off') {
       if (phase === 'listening' || phase === 'asking') {
-        const text = await listenOnce(myRun);
+        const text = (phase === 'listening' && manualSend()) ? await listenManual(myRun) : await listenOnce(myRun);
         if (myRun !== run) return;
         if (!text) continue;
         if (phase === 'asking' && pendingAsk) { onAnswer(text); continue; }
@@ -159,6 +192,13 @@ function createConversation(deps) {
     errored(message) {
       if (phase === 'off') return;
       sayThen(message || 'The chat hit an error.', 'listening');
+    },
+    // Throw away what's been heard and not sent yet (and anything held while the agent works).
+    clear() {
+      clearGen++;
+      pieces = []; heard = ''; held = '';
+      if (mic.clear) mic.clear();
+      onPhase({ phase, heard: '', held: '', live: true });
     },
     setMuted(v) { mic.setMuted(v); onPhase({ phase, heard, muted: !!v }); },
     phase: () => phase,

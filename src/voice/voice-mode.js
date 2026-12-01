@@ -5,7 +5,10 @@
 //   [ strands visualizer with the talk ring over it ]
 //   STATE LABEL
 //   "what you said" (dashed, while it's on its way)
-//   footer:  VOICE ▸ … [stop] [mic] [voice mode] [ DONE ]
+//   footer:  VOICE ▸ … [stop] [clear] [mic] [voice mode] [ DONE ]
+//
+// By default nothing is sent on a pause: tap the ring to send (Voice settings → "send when I
+// pause" brings back the automatic send). Clear throws away what it has heard so far.
 //
 // You talk; when you stop (or tap the ring) it's transcribed on this machine and sent to the
 // chat. When the turn ends, a spoken version of the reply is read out in this project's
@@ -86,9 +89,11 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   const muteBtn = document.getElementById('vp-mute');
   const stopBtn = document.getElementById('vp-stop');
   const endBtn = document.getElementById('vp-end');
+  const clearBtn = document.getElementById('vp-clear');
   stopBtn.innerHTML = ICON.stop;
 
-  let on = false, phase = 'off', muted = false, sessionId = null, micLevel = 0;
+  let on = false, phase = 'off', muted = false, sessionId = null, micLevel = 0, held = '';
+  const manual = () => !(voice.settings && voice.settings().sendOnPause);
 
   const mic = createMic({ onLevel: (l) => { micLevel = l; } });
   const wave = createWave(panel.querySelector('.vp-wave'), () => {
@@ -116,18 +121,34 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     spokenVersion: async (reply) => { const r = await voice.summarize(reply); return (r && r.text) || ''; },
     interrupt: () => interrupt(),
     answerPermission: (approve) => { const s = getSession(); if (s) answerPermission(s, approve); },
+    manualSend: manual,
     onPhase: (p) => paint(p),
   });
 
-  function showHeard(text) {
-    heardEl.textContent = text || '';
-    heardEl.hidden = !text;
+  // Live transcript: one line per phrase, newest on top. A phrase that extends the list pops in
+  // and pushes the older ones down; anything else (cleared, sent, held) just repaints.
+  let shown = [];
+  function showHeard(text, list) {
+    const next = list ? list.filter(Boolean) : (text ? [text] : []);
+    const grew = next.length === shown.length + 1 && shown.every((t, i) => t === next[i]);
+    if (grew) {
+      const el = document.createElement('div');
+      el.className = 'vp-phrase vp-phrase-new';
+      el.textContent = next[next.length - 1];
+      heardEl.prepend(el);
+    } else {
+      heardEl.replaceChildren(...next.slice().reverse().map((t) => {
+        const el = document.createElement('div'); el.className = 'vp-phrase'; el.textContent = t; return el;
+      }));
+    }
+    shown = next;
   }
 
   function paint(p = {}) {
     if (p.phase) phase = p.phase;
     panel.dataset.phase = phase;
     let text = LABEL[phase] || '';
+    if (phase === 'listening' && manual()) text = 'Listening · tap to send';
     if ((phase === 'listening' || phase === 'asking') && muted) text = 'Mic off · tap the mic to talk';
     if (phase === 'failed' && p.error) text = 'Problem: ' + p.error;
     if (p.note) text = p.note;
@@ -144,11 +165,15 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     ring.disabled = !(phase === 'listening' || phase === 'speaking' || phase === 'asking');
     ring.setAttribute('aria-label', phase === 'speaking' ? 'Skip' : 'Send');
     stopBtn.hidden = phase !== 'working';
+    if ('held' in p) held = p.held || '';
+    if (phase !== 'working') held = '';
+    clearBtn.hidden = !((phase === 'listening' && manual()) || (phase === 'working' && held));
     if (phase === 'working') closeVoiceMenu();
     muteBtn.innerHTML = muted ? ICON.micOff : ICON.mic;
     muteBtn.classList.toggle('on', muted);
     muteBtn.title = muted ? 'Unmute the microphone' : 'Mute the microphone';
     if (p.held) showHeard(p.held);
+    if (p.live) showHeard(p.heard || '', p.pieces);   // tap to send: what it has heard so far (cleared → hidden)
   }
 
   // Voice picker — a footer pill like the permission-mode one, its menu opening upward.
@@ -242,6 +267,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   endBtn.addEventListener('click', exit);
   ring.addEventListener('click', () => convo.tap());
   stopBtn.addEventListener('click', () => interrupt());
+  clearBtn.addEventListener('click', () => convo.clear());
   muteBtn.addEventListener('click', () => { muted = !muted; convo.setMuted(muted); paint({}); });
 
   // ── chat events (from renderer.js) ─────────────────────────────────
