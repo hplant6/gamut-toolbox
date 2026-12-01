@@ -6,7 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-01
+
+### Added
+- **Loop on a PR from Gamut.** A **+** beside the Loops pill takes a pasted PR link (one on your clipboard is filled in). Loopdeck checks the PR's branch out and starts Claude there, and the loop opens as a tab. Then type `/steward`. If the branch is already checked out, the loop runs in that checkout; otherwise it gets a new worktree next to your clone. Pasting a PR that's already looping opens that loop.
+
 ### Fixed
+- **A loop that stopped can be started again.** Clicking the loop button for a loop whose Claude has exited now restarts it with the same conversation. Before, you only got the ended tab. A loop that failed to start because Claude Code was updating at that moment now waits for it.
+- **Arrow keys and Enter work in a loop opened from the Loops panel.** "Open in Gamut" left keyboard focus in the panel, so the loop's terminal ignored your keys until you clicked in it.
 - **Claude chats no longer fail with "Invalid API key" because of a key in your shell profile.** If `~/.zshrc` or `~/.bashrc` exports an `ANTHROPIC_API_KEY` that you told Claude Code not to use, Gamut now leaves it out and uses your Claude login, as Claude Code does in a terminal. If Claude does use a shell key and it's rejected, the error now says where the key came from.
 
 ## [1.24.0] - 2026-12-01
