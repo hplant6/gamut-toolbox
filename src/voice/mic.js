@@ -9,11 +9,14 @@
 //   • nothing said within NO_SPEECH_MS → resolves null (the caller just listens again)
 // Chromium's echo cancellation, noise suppression and auto gain are on.
 //
-// Manual mode (listen({ manual: true, onSegment })) never ends on a pause: you send by tapping.
-// Each phrase (speech up to a pause) is handed to onSegment as it finishes, so it can be
-// transcribed while you keep talking; finishNow() resolves { tail } with whatever was being
-// said at the time (or null), cancel() resolves null, and clear() throws away the phrase in
-// progress and keeps listening.
+// Manual mode (listen({ manual: true, onSegment })) records until you tap — pauses, however
+// long, end nothing. It keeps every block from the first speech on; the recording is only
+// split into pieces (for the transcriber, which wants short clips) at a pause, so each cut
+// lands in silence and no word is dropped. Between pieces it keeps the last second, and any
+// block louder than ROOM+6 dB (not +10) counts as speech, so a soft restart after a pause is
+// kept too. The room level only ever adapts downward (it may have been measured while you
+// were already talking). finishNow() resolves { tail } with the piece in progress (or null),
+// cancel() resolves null, and clear() throws away the piece in progress and keeps listening.
 
 const RATE = 16000;
 const CALIBRATE_MS = 400;
@@ -23,6 +26,9 @@ const MAX_MS = 45000;
 const NO_SPEECH_MS = 20000;
 const PRE_ROLL_MS = 300;   // keep a little audio from before speech was detected (first syllable)
 const MANUAL_MAX_MS = 10 * 60 * 1000;   // manual mode: past this it sends by itself
+const MANUAL_PREROLL_MS = 1000;         // manual mode: quiet kept before a piece's first speech
+const PIECE_SOFT_MS = 20000;            // manual mode: a long piece is cut at its next quiet block…
+const PIECE_HARD_MS = 28000;            // …or here regardless (the transcriber takes ≤ 60 s)
 
 const dbfs = (block) => {
   let sum = 0;
@@ -72,6 +78,7 @@ function createMic({ onLevel = () => {} } = {}) {
       const s = L.cal.slice().sort((a, b) => a - b);
       L.room = s.length ? s[Math.floor(s.length * 0.3)] : -60;
     }
+    if (L.manual) return manualBlock(L, db, ms);
     if (!L.speaking) {
       if (db > L.room + START_DB && db > FLOOR_DBFS) {
         L.speaking = true;
@@ -89,17 +96,33 @@ function createMic({ onLevel = () => {} } = {}) {
     }
     L.silence = db < L.room + KEEP_DB ? L.silence + ms : 0;
     L.spoken += ms;
-    if (L.manual) {
-      // A pause ends the phrase, not the listen: hand it over and wait for the next one.
-      if (L.silence >= END_SILENCE_MS || L.spoken >= MAX_MS) {
-        const seg = samples(L);
-        L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
-        try { L.onSegment && L.onSegment(seg); } catch (_) {}
-      }
-      if (L.elapsed > MANUAL_MAX_MS) finish({ tail: L.speaking ? samples(L) : null });
-      return;
-    }
     if (L.silence >= END_SILENCE_MS || L.spoken >= MAX_MS) finish(samples(L));
+  }
+
+  // Tap to send: record until the tap. The block is already in L.blocks.
+  function manualBlock(L, db, ms) {
+    // The room level can't be louder than a quiet room (−50 dBFS with noise suppression on):
+    // calibrated while you were already talking it would be, and then your voice would never
+    // count as speech. Below that, it follows the room down.
+    L.room = Math.max(Math.min(L.room, db, -50), -75);
+    const loud = db > L.room + KEEP_DB && db > FLOOR_DBFS;
+    if (loud) {
+      if (!L.speaking) { L.speaking = true; L.onStart && L.onStart(); }
+      L.silence = 0;
+    } else if (L.speaking) L.silence += ms;
+    if (L.speaking) L.spoken += ms;
+    if (!L.speaking) {
+      // Nothing in this piece yet — keep the last second of quiet, as lead-in.
+      const keep = Math.ceil(MANUAL_PREROLL_MS / ms);
+      if (L.blocks.length > keep) L.blocks.splice(0, L.blocks.length - keep);
+    } else if (L.silence >= END_SILENCE_MS || (L.spoken >= PIECE_SOFT_MS && !loud) || L.spoken >= PIECE_HARD_MS) {
+      // A pause (or a long stretch): hand this piece over and start the next. The cut is in
+      // the quiet, and the next piece starts from here — the listen itself goes on.
+      const seg = samples(L);
+      L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
+      try { L.onSegment && L.onSegment(seg); } catch (_) {}
+    }
+    if (L.elapsed > MANUAL_MAX_MS) finish({ tail: L.speaking ? samples(L) : null });
   }
 
   function samples(L) {
