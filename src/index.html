@@ -90,24 +90,26 @@
     <div id="left-panel">
       <!-- Views control bar — skeuomorphic LED toggles (top of the left column) -->
       <div id="views-bar">
-        <!-- Loops + Storybook pills — toggles: on opens that panel, off goes back to the Browser.
-             The Loops badge counts loops waiting on you. -->
-        <button id="btn-loops" class="views-pill" title="Loops" aria-pressed="false">
-          <span class="lp-icon" aria-hidden="true"></span>
-          <span class="lp-label">Loops</span>
-          <span id="loops-count" class="lp-count" hidden></span>
-          <span id="loops-badge" class="lp-badge" hidden></span>
-          <span class="pill-sw" aria-hidden="true"><span class="pill-knob"><span class="pill-led"></span></span></span>
-        </button>
-        <!-- Paste a PR → Loopdeck starts a loop on it (worktree on its branch) and it opens here -->
-        <button id="btn-loop-pr" class="views-pill views-pill-add" title="Loop on a PR — paste its link" aria-label="Loop on a PR">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
-        </button>
-        <button id="btn-storybook" class="views-pill btn-storybook" title="Storybook" aria-pressed="false">
-          <span class="lp-icon" aria-hidden="true"><svg class="sb-icon" viewBox="0 0 25 25" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0.5 0.5)"><path d="M12 20.5V5"/><path d="M12 20.5c3.5-2 7.5-2 11 0V5c-3.5-2-7.5-2-11 0C8.5 3 4.5 3 1 5v15.5c3.5-2 7.5-2 11 0Z"/></g></svg></span>
-          <span class="lp-label">Storybook</span>
-          <span class="pill-sw" aria-hidden="true"><span class="pill-knob"><span class="pill-led"></span></span></span>
-        </button>
+        <!-- Right-panel switch: Browser / Loops / Storybook (one is always on). The Loops
+             segment counts loops and badges the ones waiting on you; starting a loop on a PR
+             is done inside Loopdeck's own page. -->
+        <div id="view-switch" role="group" aria-label="Right panel">
+          <span class="vs-thumb" aria-hidden="true"></span>
+          <button id="btn-browser" class="vs-seg" title="Browser" aria-pressed="false">
+            <span class="lp-icon" aria-hidden="true"></span>
+            <span class="lp-label">Browser</span>
+          </button>
+          <button id="btn-loops" class="vs-seg" title="Loops" aria-pressed="false">
+            <span class="lp-icon" aria-hidden="true"></span>
+            <span class="lp-label">Loops</span>
+            <span id="loops-count" class="lp-count" hidden></span>
+            <span id="loops-badge" class="lp-badge" hidden></span>
+          </button>
+          <button id="btn-storybook" class="vs-seg btn-storybook" title="Storybook" aria-pressed="false">
+            <span class="lp-icon" aria-hidden="true"><svg class="sb-icon" viewBox="0 0 25 25" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0.5 0.5)"><path d="M12 20.5V5"/><path d="M12 20.5c3.5-2 7.5-2 11 0V5c-3.5-2-7.5-2-11 0C8.5 3 4.5 3 1 5v15.5c3.5-2 7.5-2 11 0Z"/></g></svg></span>
+            <span class="lp-label">Storybook</span>
+          </button>
+        </div>
         <!-- Legacy project switcher pill — superseded by the app-bar project tabs; hidden, still wired -->
         <div id="project-switch" hidden>
           <button id="btn-project" title="Switch project — the folder new sessions run in">
@@ -1105,21 +1107,6 @@
       <div class="modal-actions">
         <button class="modal-btn-cancel" id="api-key-cancel">Cancel</button>
         <button class="modal-btn-confirm" id="api-key-confirm">Save Key</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Loop on a PR (the + beside the Loops pill) — Loopdeck makes the worktree + session -->
-  <div id="loop-pr-modal" class="modal-backdrop">
-    <div class="modal-box">
-      <button class="mcp-modal-close" id="loop-pr-close" title="Close" aria-label="Close">✕</button>
-      <div class="modal-title">Loop on a PR</div>
-      <p class="modal-desc">Paste the PR's link. Loopdeck checks its branch out (a new worktree beside your clone, or the checkout that already has it), starts Claude there and opens it here — then type <code>/steward</code>.</p>
-      <input id="loop-pr-input" class="modal-input" placeholder="https://github.com/owner/repo/pull/123" spellcheck="false" autocomplete="off" />
-      <p id="loop-pr-status" class="modal-desc" hidden></p>
-      <div class="modal-actions">
-        <button class="modal-btn-cancel" id="loop-pr-cancel">Cancel</button>
-        <button class="modal-btn-confirm" id="loop-pr-confirm">Start loop</button>
       </div>
     </div>
   </div>

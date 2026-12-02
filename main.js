@@ -2474,10 +2474,14 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
         view.webContents.setWindowOpenHandler(({ url: u }) => {
           const m = /^gamut:\/\/attach\/(loop-[A-Za-z0-9_-]+)(?:\?cwd=(.*))?$/.exec(u);
           if (m) {
-            // The click happened in this view, so it holds keyboard focus — hand it back
-            // to the window, or the loop's terminal opens deaf to arrows and Enter.
-            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
-            uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '' });
+            // The click happened in this view, so it holds keyboard focus. Focusing the window
+            // right here doesn't stick — the view is still mid-click and takes focus back — so
+            // hand it over once the click is done (the renderer then focuses the terminal and
+            // switches the panel to the Browser, so the Loops view can't grab it again).
+            uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '', fromLoops: true });
+            for (const ms of [30, 200]) setTimeout(() => {
+              if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
+            }, ms);
           }
           else if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
           return { action: 'deny' };
@@ -2530,27 +2534,6 @@ ipcMain.handle(IPC.LOOPS_SUMMARY, async (_e, { start } = {}) => {
     you: loops.filter(l => l.phase && l.phase.you).length,
     first: (loops.find(l => l.phase && l.phase.you) || {}).phase?.label || '',
   };
-});
-// The + beside the Loops pill: Loopdeck does the work (fetch, worktree, tmux, Claude) —
-// main only makes sure it's running and relays the answer.
-ipcMain.handle(IPC.LOOP_START_PR, async (_e, { pr } = {}) => {
-  if (typeof pr !== 'string' || !pr.trim() || pr.length > 300) return { ok: false, error: 'Paste a PR link.' };
-  if (!(await loopdeckUp())) { await ensureLoopdeck().catch(() => {}); if (!(await loopdeckUp())) return { ok: false, error: 'Loopdeck isn\'t running (~/loopdeck) — open the Loops panel to start it.' }; }
-  return new Promise(resolve => {
-    const req = require('http').request(`http://127.0.0.1:4777/api/start?pr=${encodeURIComponent(pr.trim())}`,
-      { method: 'POST', timeout: 300000, headers: { 'X-Loopdeck': '1' } }, res => {
-        let body = ''; res.setEncoding('utf8');
-        res.on('data', c => { if (body.length < 4e6) body += c; });
-        res.on('end', () => {
-          let j = null; try { j = JSON.parse(body); } catch (_) {}
-          if (res.statusCode !== 200 || !j) return resolve({ ok: false, error: (j && j.error) || `Loopdeck answered ${res.statusCode}` });
-          resolve({ ok: true, ...(j.started || {}) });
-        });
-      });
-    req.on('error', err => resolve({ ok: false, error: err.message }));
-    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'Loopdeck took too long — check the Loops panel.' }); });
-    req.end();
-  });
 });
 function ensureLoopdeck() {
   if (_loopdeckStarting) return _loopdeckStarting;

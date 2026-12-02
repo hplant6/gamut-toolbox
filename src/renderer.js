@@ -3646,7 +3646,7 @@ function openLoopTab(name, projectId) {
   const id = openLoopTabInner(name, projectId);
   // Type straight into the loop (its trust prompt / question wants arrows + Enter).
   const focus = () => { const t = sessions.get(id); if (t && t.term) t.term.focus(); };
-  requestAnimationFrame(focus); setTimeout(focus, 300);
+  requestAnimationFrame(focus); setTimeout(focus, 300); setTimeout(focus, 700);   // after main hands the window focus back
   return id;
 }
 function openLoopTabInner(name, projectId) {
@@ -3664,8 +3664,11 @@ function openLoopTabInner(name, projectId) {
 
 // Loops tab → "Open": tag the tab to the project whose folder the loop runs in, if any
 // (loop cwds are WSL paths; project roots are Windows paths).
-ipcRenderer.on(IPC.LOOP_OPEN, (_, { name, cwd } = {}) => {
+ipcRenderer.on(IPC.LOOP_OPEN, (_, { name, cwd, fromLoops } = {}) => {
   if (!/^loop-[A-Za-z0-9_-]+$/.test(name || '')) return;
+  // Opened from the Loops panel → go back to the Browser so the Loops view (a separate web
+  // view that held focus for the click) is out of the way and can't take the keyboard back.
+  if (fromLoops && loopsTab()?.id === activeViewTabId) showBrowserView();
   const norm = p => String(p || '').replace(/^\/mnt\/([a-z])\//i, (_, d) => d.toUpperCase() + ':/').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   let pid = '';
   try {
@@ -4988,7 +4991,7 @@ function leftPanelMinWidth() {
   const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
   const gap = parseFloat(cs.gap) || 10;
   const w = (id) => { const el = document.getElementById(id); return el ? el.offsetWidth : 0; };
-  return Math.ceil(pad + w('btn-loops') + w('btn-storybook') + w('views-label') + w('views-toggles') + gap * 3 + 6);
+  return Math.ceil(pad + w('view-switch') + w('views-label') + w('views-toggles') + gap * 2 + 6);
 }
 
 let dragClientX = 0, dragRaf = 0;
@@ -5085,7 +5088,7 @@ document.getElementById('btn-open-strip')?.addEventListener('click', () => userS
   // Only consulted if this engine doesn't expose app-region through computed style —
   // mirrors the stylesheet's drag / no-drag rules for those three bars.
   const FALLBACK_DRAG    = '#app-bar, #app-bar-spacer, #terminal-header, #tab-bar';
-  const FALLBACK_NO_DRAG = 'button, input, select, textarea, a, img, #right-panel-tabs, #window-controls, #project-switch, #btn-loops, #project-tabs, #tab-bar > *, #terminal-header > *';
+  const FALLBACK_NO_DRAG = 'button, input, select, textarea, a, img, #right-panel-tabs, #window-controls, #project-switch, #view-switch, #project-tabs, #tab-bar > *, #terminal-header > *';
   let probing = false;
 
   // app-region is not inherited: the nearest element that sets it decides.
@@ -6667,7 +6670,7 @@ function alignTabIconGaps() {
 }
 
 // App-bar right cluster. The Browser is home and has no tab of its own. Storybook and Loops
-// have their own buttons (the Storybook icon in the address bar, the Loops pill in the Views
+// have their own buttons (the Storybook icon in the address bar, the Views-bar switch — Browser / Loops / Storybook
 // bar), so the only thing that can show here is the Console when it's laid out as a tab: a
 // labelled chip with ✕ back to the Browser while it's up.
 const PILL_VIEW_TYPES = new Set(['loops', 'storybook']);
@@ -6724,28 +6727,48 @@ function centerProjectTabs() {
   later();
 }
 
-// ── Loops pill (Views bar) ─────────────────────────────────────────
+// ── Views-bar switch: Browser / Loops / Storybook ─────────────────────────────────────────
 // Click → the Loops panel (again → back to the Browser). Shows how many loops are running
 // and, in an accent badge, how many need you — polled from Loopdeck through main.
 function loopsTab() { return tabsConfig.find(t => t.type === 'loops'); }
 function paintLoopsPill() {
-  for (const [id, type] of [['btn-loops', 'loops'], ['btn-storybook', 'storybook']]) {
+  const active = tabsConfig.find(x => x.id === activeViewTabId);
+  let onBtn = null;
+  for (const [id, type] of [['btn-browser', 'project'], ['btn-loops', 'loops'], ['btn-storybook', 'storybook']]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
-    const t = tabsConfig.find(x => x.type === type);
-    const on = !!t && t.id === activeViewTabId;
+    const on = !!active && active.type === type;
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (on) onBtn = btn;
   }
+  // The thumb sits under the lit segment; none lit (the Console laid out as a tab) → no thumb.
+  const sw = document.getElementById('view-switch');
+  if (!sw) return;
+  const place = () => {
+    sw.classList.toggle('has-active', !!onBtn);
+    if (onBtn) { sw.style.setProperty('--vs-x', onBtn.offsetLeft + 'px'); sw.style.setProperty('--vs-w', onBtn.offsetWidth + 'px'); }
+  };
+  place();
+  requestAnimationFrame(() => { place(); if (onBtn && onBtn.offsetWidth) sw.classList.add('ready'); });   // the Loops count/badge can change a segment's width
 }
 (function initLoopsPill() {
   const btn = document.getElementById('btn-loops');
   if (!btn) return;
   btn.querySelector('.lp-icon').innerHTML = TAB_ICONS.loops || '';
+  const browserBtn = document.getElementById('btn-browser');
+  if (browserBtn) {
+    browserBtn.querySelector('.lp-icon').innerHTML = TAB_ICONS.project || '';
+    browserBtn.addEventListener('click', showBrowserView);
+  }
+  document.getElementById('btn-storybook')?.addEventListener('click', () => {
+    const t = tabsConfig.find(x => x.type === 'storybook');
+    if (t && t.id !== activeViewTabId) activateViewTab(t.id);
+  });
   btn.addEventListener('click', () => {
     const t = loopsTab();
     if (!t) return;
-    if (t.id === activeViewTabId) showBrowserView(); else activateViewTab(t.id);
+    if (t.id !== activeViewTabId) activateViewTab(t.id);
     setTimeout(pollLoops, 1500);   // opening starts the server if it was down
   });
   const countEl = document.getElementById('loops-count');
@@ -6761,6 +6784,7 @@ function paintLoopsPill() {
     badgeEl.hidden = !(s.you > 0);
     badgeEl.textContent = s.you > 9 ? '9+' : String(s.you);
     btn.classList.toggle('needs-you', s.you > 0);
+    paintLoopsPill();   // the count/badge changed the segment's width → move the thumb
     btn.title = !s.up ? 'Loops — Loopdeck isn’t running (opening it starts it)'
       : s.you > 0 ? `Loops — ${s.you} need${s.you === 1 ? 's' : ''} you${s.first ? ': ' + s.first : ''}`
       : s.total ? `Loops — ${s.total} running, none need you` : 'Loops — none running';
@@ -6771,68 +6795,15 @@ function paintLoopsPill() {
   pollLoops();
 })();
 
-// ── + beside Loops: loop on a pasted PR ────────────────────────────
-// Loopdeck (main → /api/start) checks the PR's branch out and starts Claude in a loop-*
-// tmux session; the session then opens here like any loop. A PR link on the clipboard
-// is filled in for you.
-(function initLoopPr() {
-  const btn = document.getElementById('btn-loop-pr');
-  const modal = document.getElementById('loop-pr-modal');
-  const input = document.getElementById('loop-pr-input');
-  const status = document.getElementById('loop-pr-status');
-  const go = document.getElementById('loop-pr-confirm');
-  if (!btn || !modal || !input) return;
-  const PR_RE = /github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
-  let busy = false;
-  const say = (t, bad) => { status.hidden = !t; status.textContent = t || ''; status.classList.toggle('bad', !!bad); };
-  const close = () => { if (!busy) modal.classList.remove('open'); };
-  btn.addEventListener('click', () => {
-    let clip = '';
-    try { clip = require('electron').clipboard.readText() || ''; } catch (_) {}
-    const m = PR_RE.exec(clip);
-    input.value = m ? 'https://' + m[0] : '';
-    say('');
-    modal.classList.add('open');
-    setTimeout(() => { input.focus(); input.select(); }, 30);
-  });
-  async function start() {
-    const pr = input.value.trim();
-    if (busy || !pr) return;
-    busy = true; go.disabled = true; input.disabled = true;
-    say('Fetching the branch and starting Claude — on a big repo this takes a minute…');
-    let r;
-    try { r = await ipcRenderer.invoke(IPC.LOOP_START_PR, { pr }); }
-    catch (err) { r = { ok: false, error: (err && err.message) || 'Couldn\'t start the loop.' }; }
-    busy = false; go.disabled = false; input.disabled = false;
-    if (!r || !r.ok) { say((r && r.error) || 'Couldn\'t start the loop.', true); return; }
-    modal.classList.remove('open');
-    if (r.queued) { showToast('Queued on the other machine.', { duration: 6000 }); return; }
-    ipcRenderer.emit(IPC.LOOP_OPEN, null, { name: r.name, cwd: r.cwd || '' });
-    const what = r.pr ? `#${r.pr.number} ${r.pr.title}` : r.name;
-    showToast(r.existed ? `Already looping on ${what} — opened it.`
-      : `Loop started for ${what}. Answer any trust prompt, then type /steward.${r.note ? ' ' + r.note : ''}`, { duration: 10000 });
-    window.__pollLoops?.();
-  }
-  go.addEventListener('click', start);
-  document.getElementById('loop-pr-cancel').addEventListener('click', close);
-  document.getElementById('loop-pr-close').addEventListener('click', close);
-  modal.addEventListener('mousedown', e => { if (e.target === modal) close(); });
-  input.addEventListener('keydown', e => {
-    e.stopPropagation();
-    if (e.key === 'Enter') { e.preventDefault(); start(); }
-    else if (e.key === 'Escape') { e.preventDefault(); close(); }
-  });
-})();
-
 // ── Storybook buttons (address bar + Storybook bar) ────────────────
-// The Storybook pill in the Views bar (beside Loops) toggles the Storybook panel; the book
+// The Storybook segment of the Views-bar switch opens the Storybook panel; the book
 // icon in the Storybook bar (shown pressed) goes back to the Browser.
 function toggleStorybookPanel() {
   const t = tabsConfig.find(x => x.type === 'storybook');
   if (!t) return;
   if (t.id === activeViewTabId) showBrowserView(); else activateViewTab(t.id);
 }
-document.querySelectorAll('.btn-storybook').forEach(b => b.addEventListener('click', toggleStorybookPanel));
+document.querySelectorAll('.btn-storybook:not(.vs-seg)').forEach(b => b.addEventListener('click', toggleStorybookPanel));   // the Views-bar segment is wired with the switch
 document.getElementById('sb-to-browser')?.addEventListener('click', showBrowserView);
 
 renderViewTabs();
