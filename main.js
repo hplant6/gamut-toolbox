@@ -875,6 +875,14 @@ function destroyCustomView(url) {
 function repositionRightPanelView() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const offscreen = OFFSCREEN_BOUNDS;
+  // The Loops view only exists while it's the panel on screen. Parked offscreen it could
+  // get stuck: its last frame stayed painted over whatever panel was chosen next (and over
+  // modals), it ignored window resizes, and it drew nothing when brought back. Removing
+  // it from the window can't leave anything behind; Loopdeck is a localhost page, so
+  // making it again on the way back is cheap.
+  const loopsShown = !modalOpen && singlePane !== 'chat' && rightPanelMode === 'url:' + LOOPDECK_URL;
+  if (!loopsShown && customViews.has(LOOPDECK_URL)) destroyCustomView(LOOPDECK_URL);
+  else if (loopsShown && !customViews.has(LOOPDECK_URL)) ensureLoopdeckView();
   if (modalOpen || singlePane === 'chat') {   // chat fills the main area → hide every right-panel view
     if (storybookView) storybookView.setBounds(offscreen);
     for (const view of customViews.values()) view.setBounds(offscreen);
@@ -2466,29 +2474,8 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
   rightPanelMode = mode;
   if (mode.startsWith('url:')) {
     const url = mode.slice(4);
-    const view = ensureCustomView(url);
-    if (url === LOOPDECK_URL) {
-      // PR / Chromatic links go to the system browser, where GitHub and Chromatic are signed in.
-      if (!view._loopdeckLinks) {
-        view._loopdeckLinks = true;
-        view.webContents.setWindowOpenHandler(({ url: u }) => {
-          const m = /^gamut:\/\/attach\/(loop-[A-Za-z0-9_-]+)(?:\?cwd=(.*))?$/.exec(u);
-          if (m) {
-            // The click happened in this view, so it holds keyboard focus. Focusing the window
-            // right here doesn't stick — the view is still mid-click and takes focus back — so
-            // hand it over once the click is done (the renderer then focuses the terminal and
-            // switches the panel to the Browser, so the Loops view can't grab it again).
-            uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '', fromLoops: true });
-            for (const ms of [30, 200]) setTimeout(() => {
-              if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
-            }, ms);
-          }
-          else if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
-          return { action: 'deny' };
-        });
-      }
-      ensureLoopdeck();
-    }
+    if (url === LOOPDECK_URL) { ensureLoopdeckView(); ensureLoopdeck(); }
+    else ensureCustomView(url);
   }
   repositionAll();
   slRetarget();   // a pinned Sliders panel follows the page that's showing
@@ -2535,6 +2522,29 @@ ipcMain.handle(IPC.LOOPS_SUMMARY, async (_e, { start } = {}) => {
     first: (loops.find(l => l.phase && l.phase.you) || {}).phase?.label || '',
   };
 });
+// The Loops panel's view, wired so PR / Chromatic links go to the system browser (where
+// GitHub and Chromatic are signed in) and gamut://attach links open the loop here.
+function ensureLoopdeckView() {
+  const view = ensureCustomView(LOOPDECK_URL);
+  if (view._loopdeckLinks) return view;
+  view._loopdeckLinks = true;
+  view.webContents.setWindowOpenHandler(({ url: u }) => {
+    const m = /^gamut:\/\/attach\/(loop-[A-Za-z0-9_-]+)(?:\?cwd=(.*))?$/.exec(u);
+    if (m) {
+      // The click happened in this view, so it holds keyboard focus. Focusing the window
+      // right here doesn't stick — the view is still mid-click and takes focus back — so
+      // hand it over once the click is done (the renderer then focuses the terminal and
+      // switches the panel to the Browser, which removes this view).
+      uiSend(IPC.LOOP_OPEN, { name: m[1], cwd: m[2] ? decodeURIComponent(m[2]) : '', fromLoops: true });
+      for (const ms of [30, 200]) setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus();
+      }, ms);
+    }
+    else if (/^https?:\/\//i.test(u)) shell.openExternal(u).catch(() => {});
+    return { action: 'deny' };
+  });
+  return view;
+}
 function ensureLoopdeck() {
   if (_loopdeckStarting) return _loopdeckStarting;
   _loopdeckStarting = (async () => {

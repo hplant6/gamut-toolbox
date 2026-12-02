@@ -6779,7 +6779,7 @@ function paintLoopsPill() {
     let s = { up: false, total: 0, you: 0 };
     try { s = await ipcRenderer.invoke(IPC.LOOPS_SUMMARY, { start: !started }) || s; } catch (_) {}
     started = true;
-    countEl.hidden = !(s.up && s.total > 0);
+    countEl.hidden = !(s.up && s.total > 0) || s.you > 0;   // one number at a time: the orange badge when loops need you, else how many run
     countEl.textContent = String(s.total);
     badgeEl.hidden = !(s.you > 0);
     badgeEl.textContent = s.you > 9 ? '9+' : String(s.you);
