@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-02
+
+### Added
+- **Start a loop from a chat reply.** When a chat reply links a pull request, a **Start loop** button appears next to the reply's time. It starts a Loopdeck loop on that PR (its own folder on the PR's branch, with Claude running) and opens it in a tab. If a loop on that PR already exists, the button just opens it.
+
+### Changed
+- **Browser, Loops and Storybook use the app's segmented toggle.** The switch now looks like the Bar / Dial toggle: a dark track, a sliding highlight and uppercase labels. Loops still shows its count, and the orange badge when loops need you.
+- **Project prompts drop down inside the chat column.** "Track this branch as a project?" and "Open your app?" now slide down from the top of the chat column instead of floating over the window, where the Browser, Loops or Storybook panel could cover them.
+- **Loop tabs are terminal only.** A loop opened in a tab no longer shows the chat composer; type straight into the loop's terminal.
+- **Faster launch.** Saved chat tabs start their agent the first time you open them, not all at once at launch. With 20 or more saved tabs, launching used to keep the CPU busy for about 20 seconds.
+
+### Fixed
+- **The keyboard works after "Open in Gamut".** Opening a loop from the Loops panel could leave Gamut not accepting typing or clicks in the loop's tab. A click anywhere in Gamut now gets the keyboard back, and a click on a loop's terminal focuses it.
+- **Moving a branch to its own folder works when it contains symlinks made in WSL.** Windows git couldn't read them and the move failed with a stash error. Gamut now falls back to WSL's git, and error messages show the error itself rather than pages of warnings.
+
 ## [1.26.2] - 2026-12-02
 
 ### Fixed
