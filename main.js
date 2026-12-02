@@ -2842,6 +2842,27 @@ function gitRun(cwd, args, timeout = 60000) {
       resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() }));
   });
 }
+// A checkout on C: that WSL tools also use (the Claude adapter runs WSL-side) gets
+// WSL-made symlinks when WSL's git switches branches — e.g. mono's .claude/skills/*.
+// Windows can't open those ("Function not implemented" / "Unable to process path"), so
+// Windows git fails on status/stash/switch there. Those steps are redone with WSL's
+// git, which reads them fine. Only for commands whose sole path is the cwd.
+const WSL_LINK_ERR = /Function not implemented|Unable to process path|could not open directory/i;
+const toWslPath = p => String(p).replace(/^([A-Za-z]):[\\/]/, (_, d) => `/mnt/${d.toLowerCase()}/`).replace(/\\/g, '/');
+async function gitRunAny(cwd, args, timeout = 60000) {
+  const r = await gitRun(cwd, args, timeout);
+  if (r.ok || process.platform !== 'win32' || !WSL_LINK_ERR.test(r.err) || args.some(a => /^[A-Za-z]:[\\/]/.test(a))) return r;
+  const w = await new Promise(resolve => execFile('wsl.exe', ['-e', 'git', '-C', toWslPath(cwd), ...args], { timeout: Math.max(timeout, 300000), windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+    (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
+  if (w.ok) viewLog(`git ${args[0]} in ${cwd}: Windows git hit WSL-made symlinks — done with WSL's git`);
+  return w.ok ? w : { ...r, wslLinks: true };
+}
+// Git's stderr can be hundreds of per-file warnings; keep the error itself, briefly.
+function gitErrText(r) {
+  if (r.wslLinks) return 'This folder has symlinks made from WSL (e.g. .claude/skills) that Windows git can\'t read, and WSL\'s git failed too: ' + String(r.err).split('\n').filter(l => /^(error|fatal)/i.test(l.trim())).slice(-2).join(' ').slice(0, 300);
+  const lines = String(r.err || '').split('\n').filter(l => !/^warning:/i.test(l.trim()));
+  return (lines.join(' ').trim() || String(r.err || '')).slice(-300);
+}
 function folderSlug(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 }
@@ -2870,9 +2891,9 @@ ipcMain.handle(IPC.PROJECT_WORKTREE, async (_, { dir, branch, name } = {}) => {
       // The branch is checked out in the repo's folder (the agent or you just switched to
       // it there). Its uncommitted work moves with it; the folder goes back to the
       // branch it was on before (else the default branch, else a detached HEAD).
-      if ((await gitRun(root, ['status', '--porcelain'])).out) {
-        const st = await gitRun(root, ['stash', 'push', '-u', '-m', 'gamut: moving ' + branch + ' to its own folder']);
-        if (!st.ok) return { ok: false, error: 'Could not set aside uncommitted changes: ' + st.err };
+      if ((await gitRunAny(root, ['status', '--porcelain'])).out) {
+        const st = await gitRunAny(root, ['stash', 'push', '-u', '-m', 'gamut: moving ' + branch + ' to its own folder']);
+        if (!st.ok) return { ok: false, error: 'Could not set aside uncommitted changes: ' + gitErrText(st) };
         stashed = true;
       }
       let back = (await gitRun(root, ['rev-parse', '--abbrev-ref', '@{-1}'])).out;
@@ -2880,10 +2901,10 @@ ipcMain.handle(IPC.PROJECT_WORKTREE, async (_, { dir, branch, name } = {}) => {
         back = '';
         for (const b of ['main', 'master', 'develop']) if (b !== branch && (await gitRun(root, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + b])).ok) { back = b; break; }
       }
-      const sw = back ? await gitRun(root, ['switch', back]) : await gitRun(root, ['switch', '--detach']);
+      const sw = back ? await gitRunAny(root, ['switch', back]) : await gitRunAny(root, ['switch', '--detach']);
       if (!sw.ok) {
-        if (stashed) await gitRun(root, ['stash', 'pop']);
-        return { ok: false, error: 'Could not free the branch from ' + root + ': ' + sw.err };
+        if (stashed) await gitRunAny(root, ['stash', 'pop']);
+        return { ok: false, error: 'Could not free the branch from ' + root + ': ' + gitErrText(sw) };
       }
       if (root === currentProjectDir) _lastBranch = gitBranchOf(root);   // our own switch isn't a "new branch" to ask about
     }
@@ -2892,13 +2913,13 @@ ipcMain.handle(IPC.PROJECT_WORKTREE, async (_, { dir, branch, name } = {}) => {
     if (path.dirname(root) === path.dirname(currentProjectDir || '')) _knownSiblings.add(path.basename(target));
     const add = exists ? await gitRun(root, ['worktree', 'add', target, branch]) : await gitRun(root, ['worktree', 'add', '-b', branch, target]);
     if (!add.ok) {
-      if (stashed) await gitRun(root, ['switch', branch]).then(() => gitRun(root, ['stash', 'pop']));
-      return { ok: false, error: 'git worktree add failed: ' + add.err };
+      if (stashed) await gitRunAny(root, ['switch', branch]).then(() => gitRunAny(root, ['stash', 'pop']));
+      return { ok: false, error: 'git worktree add failed: ' + gitErrText(add) };
     }
     let note = '';
     if (stashed) {
-      const pop = await gitRun(target, ['stash', 'pop']);
-      if (!pop.ok) note = 'Uncommitted changes are in `git stash` (could not apply cleanly): ' + pop.err;
+      const pop = await gitRunAny(target, ['stash', 'pop']);
+      if (!pop.ok) note = 'Uncommitted changes are in `git stash` (could not apply cleanly): ' + gitErrText(pop);
     }
     // Untracked env files at the repo root don't come with a worktree; the dev server needs them.
     try {

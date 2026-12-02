@@ -3665,6 +3665,15 @@ async function openStatusKebabMenu(btn) {
 const LOOP_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 4.6"/><path d="M2.5 2v3h3"/><path d="M2.5 9.5a5.5 5.5 0 0 0 10.3 1.9"/><path d="M13.5 14v-3h-3"/></svg>';
 // A tab attached to a loop's tmux session — reusing one that's already open for it.
+// Gamut's own prompts ("track this branch as a project?", "open your app?") drop down
+// from the top of the chat column, over the pinned message — never floating over the
+// whole window, where the Browser / Loops / Storybook panel (a native view above all
+// HTML) covered them.
+function mountDropPrompt(card) {
+  card.classList.add('pc-drop');
+  (document.getElementById('pty-sessions') || document.body).appendChild(card);
+}
+
 function openLoopTab(name, projectId) {
   const id = openLoopTabInner(name, projectId);
   const t = sessions.get(id);
@@ -13277,7 +13286,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     no.addEventListener('click', () => { removeCfCard(); cfCheck(); });   // keep watching for other URLs; BROWSER tab stays lit
     acts.append(yes, no);
     card.append(text, acts);
-    if (inChat) { s.msgsEl.appendChild(card); acpScrollEnd(s); } else document.body.appendChild(card);
+    if (inChat) { s.msgsEl.appendChild(card); acpScrollEnd(s); } else mountDropPrompt(card);
     cfCard = card;
   }
   function removeCfCard() { if (cfCard) { cfCard.remove(); cfCard = null; } }
@@ -13805,7 +13814,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
         acts.appendChild(btn);
       });
       card.append(text, acts);
-      document.body.appendChild(card);
+      mountDropPrompt(card);
     }
 
     // Turn a folder into a tracked project (repo remote/branch prefilled into the manifest).

@@ -945,6 +945,11 @@ html, body {
 
 /* Project classification prompt (Phase 3) — app-owned, anchored bottom-center. */
 .pc-prompt { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 3000; max-width: 540px; display: flex; flex-direction: column; gap: 12px; background: var(--spec-header-bg); border: 1px solid var(--spec-structural); border-radius: 12px; padding: 16px 18px; box-shadow: 0 10px 34px rgba(0,0,0,0.55); }
+/* In the chat column: slides down from its top edge, over the pinned user message. */
+.pc-prompt.pc-drop { position: absolute; top: 8px; left: 10px; right: 10px; bottom: auto; transform: none; max-width: none; z-index: 30;
+  animation: pc-drop-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes pc-drop-in { from { transform: translateY(-110%); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pc-prompt.pc-drop { animation: none; } }
 .pc-text { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; color: var(--spec-text); word-break: break-word; }
 .pc-acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 /* Chat-first new project: "your app is running — open it?" card (inline in the chat, or floating as a .pc-prompt) */
@@ -1325,6 +1330,7 @@ html, body {
 
 /* ── PTY sessions ── */
 #pty-sessions {
+  position: relative;   /* anchors .pc-drop prompts */
   flex: 1;
   display: flex;
   flex-direction: column;
