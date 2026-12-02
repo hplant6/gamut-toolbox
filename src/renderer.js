@@ -874,7 +874,7 @@ function saveOpenSessions() {
   } catch (_) {}
 }
 
-function createSession(name, command, acp, transient, resume, projectId) {
+function createSession(name, command, acp, transient, resume, projectId, lazy = false) {
   const profile = getDefaultProfile();
   const cmd     = command != null ? command : profile.command;
   const wantAcp = acp != null ? (acp === true) : (command == null && profile.acp === true);
@@ -885,7 +885,7 @@ function createSession(name, command, acp, transient, resume, projectId) {
   const pid     = projectId !== undefined ? projectId : currentProjectId();   // tag the session to a project
 
   if (isAcp) {
-    createAcpSession(id, sName, agent, cmd, resume, pid);
+    createAcpSession(id, sName, agent, cmd, resume, pid, lazy);
     const cs = sessions.get(id);
     if (cs) { cs.projectId = pid; if (transient) cs.transient = true; }
     saveOpenSessions();
@@ -926,7 +926,9 @@ function createSession(name, command, acp, transient, resume, projectId) {
 }
 
 
-function createAcpSession(id, name, agent = 'claude', command = 'claude', resume = null, projectId = '') {
+// lazy: restored at launch — build the tab now, start its agent the first time it's shown
+// (switchSession). Starting every saved tab's agent at once pinned the CPU for ~20 s.
+function createAcpSession(id, name, agent = 'claude', command = 'claude', resume = null, projectId = '', lazy = false) {
   const el = document.createElement('div');
   el.className = 'pty-session';
   ptySessionsEl.appendChild(el);
@@ -1031,7 +1033,7 @@ function createAcpSession(id, name, agent = 'claude', command = 'claude', resume
   statusEl.addEventListener('click', () => interruptActiveSession());
   chatEl.appendChild(statusEl);
   const eq = makeStatusAnim(specEl);
-  eq.start();   // the session opens in "Connecting…" — animate until ready/error
+  if (!lazy) eq.start();   // the session opens in "Connecting…" — animate until ready/error
 
   sessions.set(id, {
     id, name, type: 'acp', agent, command, el, chatEl, msgsEl, stickyUserEl: stickyUser, permStackEl: permStack, scrollBtnEl: scrollBtn, specEl, eq, statusEl, statusTextEl,
@@ -1043,8 +1045,23 @@ function createAcpSession(id, name, agent = 'claude', command = 'claude', resume
     _replaying: !!(resume && resume.sessionId),   // suppress chimes while history replays
   });
   if (resume && resume.sessionId) statusTextEl.textContent = 'Resuming…';
-  ipcRenderer.send(IPC.ACP_SPAWN, { id, agent, resume: resume || null, cwd: projectDirFor(projectId) });
+  const spawn = { id, agent, resume: resume || null, cwd: projectDirFor(projectId) };
+  if (lazy) {
+    sessions.get(id)._pendingSpawn = spawn;
+    statusTextEl.textContent = 'Starts when you open this tab';
+    return;
+  }
+  ipcRenderer.send(IPC.ACP_SPAWN, spawn);
   switchSession(id);
+}
+// A lazily restored tab's agent starts the first time the tab is shown.
+function startPendingSpawn(s) {
+  if (!s || !s._pendingSpawn) return;
+  const spawn = s._pendingSpawn;
+  s._pendingSpawn = null;
+  if (s.statusTextEl) s.statusTextEl.textContent = spawn.resume && spawn.resume.sessionId ? 'Resuming…' : 'Connecting…';
+  s.eq?.start();
+  ipcRenderer.send(IPC.ACP_SPAWN, spawn);
 }
 
 function closeSession(id) {
@@ -2488,6 +2505,7 @@ function switchSession(id) {
   const s = sessions.get(id);
   if (!s) return;
   s.el.classList.add('active');
+  startPendingSpawn(s);   // a restored tab's agent starts when it's first shown
   s._alert = null;   // seen — drop the tab's alert dot
   sessionEvents.changed();
   refitSession(id);
@@ -4944,7 +4962,8 @@ ipcRenderer.on(IPC.ACP_TERM_RELEASE, (_, { id, termId }) => {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(OPEN_SESSIONS_KEY) || 'null'); } catch (_) {}
   if (saved && Array.isArray(saved.list) && saved.list.length) {
-    const ids = saved.list.map(t => { try { return createSession(t.name, t.command, t.acp, false, null, t.projectId); } catch (_) { return null; } }).filter(v => v != null);
+    // Chat tabs come back lazily: only the one shown below starts its agent now.
+    const ids = saved.list.map(t => { try { return createSession(t.name, t.command, t.acp, false, null, t.projectId, true); } catch (_) { return null; } }).filter(v => v != null);
     if (!ids.length) { createSession(); return; }
     switchSession(ids[saved.active] ?? ids[0]);
   } else {
@@ -6052,7 +6071,7 @@ async function captureLiveAccountSnapshot() {
 // Credentials are read once at startup by each agent process, so a session that is
 // already running keeps the token it launched with — and keeps failing with it.
 function reconnectClaudeSessions(message) {
-  const live = [...sessions.values()].filter(s => s.type === 'acp' && s.agent === 'claude');
+  const live = [...sessions.values()].filter(s => s.type === 'acp' && s.agent === 'claude' && !s._pendingSpawn);   // unstarted tabs pick the new login up when opened
   if (!live.length) return;
   live.forEach(s => {
     acpFinalizeStream(s);
@@ -10962,6 +10981,12 @@ function routeToActiveSession(text, display = text, images = [], chips = null) {
 function routeToSession(sid, text, display = text, images = [], chips = null) {
   const s = sessions.get(sid);
   if (!s) return false;
+  if (s.type === 'acp' && s._pendingSpawn) {
+    // A restored tab nobody has opened yet: start its agent, send this once it's ready.
+    s._afterReady = s._afterReady ? s._afterReady + '\n\n' + text : text;
+    startPendingSpawn(s);
+    return true;
+  }
   if (s.type === 'acp') {
     s._replaying = false;   // a real user turn — history replay (if any) is over; chimes resume
     acpAddUserMsg(s, display, images, chips);
