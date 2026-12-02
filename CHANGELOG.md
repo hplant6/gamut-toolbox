@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.26.2] - 2026-12-02
+
+### Fixed
+- **Switching between Browser, Loops and Storybook works again, and pop-ups stay on top.** If a page in the Browser closed itself (sign-in pages often do when they finish), every later panel switch failed partway. Loops then stayed stuck over the Browser, Storybook and pop-ups, and its own panel came up empty. Pages in the Browser can no longer close it, and a problem with one panel no longer stops the others from switching.
+
 ## [1.26.1] - 2026-12-02
 
 ### Fixed
