@@ -2496,6 +2496,10 @@ function refitSession(id, delay = 0) {
   }, delay);
 }
 
+// A loop tab is the loop's own Claude Code terminal (tmux attach): typing goes straight
+// into it, so the chat composer is hidden while one is showing.
+const isLoopTab = s => !!(s && s.type !== 'acp' && /^tmux attach -t '=loop-/.test(s.command || ''));
+
 function switchSession(id) {
   if (activeId !== null) {
     const prev = sessions.get(activeId);
@@ -2505,6 +2509,7 @@ function switchSession(id) {
   const s = sessions.get(id);
   if (!s) return;
   s.el.classList.add('active');
+  document.body.classList.toggle('loop-tab', isLoopTab(s));
   startPendingSpawn(s);   // a restored tab's agent starts when it's first shown
   s._alert = null;   // seen — drop the tab's alert dot
   sessionEvents.changed();
@@ -3662,6 +3667,11 @@ const LOOP_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" s
 // A tab attached to a loop's tmux session — reusing one that's already open for it.
 function openLoopTab(name, projectId) {
   const id = openLoopTabInner(name, projectId);
+  const t = sessions.get(id);
+  if (t && !t._loopClickFocus) {   // a click anywhere on the terminal gives it the keyboard
+    t._loopClickFocus = true;
+    t.el.addEventListener('mouseup', () => { if (t.term) t.term.focus(); });
+  }
   // Type straight into the loop (its trust prompt / question wants arrows + Enter).
   const focus = () => { const t = sessions.get(id); if (t && t.term) t.term.focus(); };
   requestAnimationFrame(focus); setTimeout(focus, 300); setTimeout(focus, 700);   // after main hands the window focus back
@@ -3682,6 +3692,10 @@ function openLoopTabInner(name, projectId) {
 
 // Loops tab → "Open": tag the tab to the project whose folder the loop runs in, if any
 // (loop cwds are WSL paths; project roots are Windows paths).
+// Clicking the UI while it doesn't have the keyboard (a web view kept it, or took it with
+// it when it was removed) → ask main to give it back, then the click's target gets focus.
+document.addEventListener('pointerdown', () => { if (!document.hasFocus()) ipcRenderer.send(IPC.FOCUS_UI); }, true);
+
 ipcRenderer.on(IPC.LOOP_OPEN, (_, { name, cwd, fromLoops } = {}) => {
   if (!/^loop-[A-Za-z0-9_-]+$/.test(name || '')) return;
   // Opened from the Loops panel → go back to the Browser so the Loops view (a separate web

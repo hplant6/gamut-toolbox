@@ -489,6 +489,13 @@ function stopSysPerf() {
 }
 // Renderer drives this by the sysperf panel's visibility — no point sampling
 // CPU/RAM/GPU every 2 s (and rebuilding the bars) while the panel is closed.
+// The UI was clicked while it didn't have the keyboard (a web view had it, or a view that
+// had it is gone): take it back so typing lands where the click was.
+ipcMain.on(IPC.FOCUS_UI, () => {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isFocused()) return;
+  viewLog('UI clicked without the keyboard → focus back to the UI');
+  mainWindow.webContents.focus();
+});
 ipcMain.on(IPC.SYSPERF_ACTIVE, (_, on) => { on ? startSysPerf() : stopSysPerf(); });
 
 // Top processes by memory or CPU, grouped by name and summed so multi-process
@@ -910,8 +917,13 @@ function ensureCustomView(url) {
 function destroyCustomView(url) {
   const view = customViews.get(url);
   if (!view) return;
+  // A view removed while it holds the keyboard takes it with it: nothing in the window has
+  // focus afterwards and clicking the UI doesn't bring it back. Hand it to the UI first.
+  let had = false;
+  try { had = !!(view.webContents && !view.webContents.isDestroyed() && view.webContents.isFocused()); } catch (_) {}
   try { mainWindow.contentView.removeChildView(view); freeView(view); } catch (_) {}
   customViews.delete(url);
+  if (had && mainWindow && !mainWindow.isDestroyed()) { viewLog(`removed focused view ${url} → focus back to the UI`); mainWindow.webContents.focus(); }
 }
 
 function repositionRightPanelView() {

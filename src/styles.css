@@ -6280,3 +6280,6 @@ select.tabs-add-select-field { display: none; }
 .sl-unit { font: 11px var(--font-mono); color: var(--spec-text-dim); }
 .sl-demo-note { margin: 8px 12px 0; padding: 8px 10px; border-radius: 4px; background: var(--spec-toolbar-bg); color: var(--spec-text-dim); font: 11px/1.5 var(--font-mono); }
 .sl-demo-note[hidden] { display: none; }
+
+/* Loop tabs are the loop's own terminal — no chat composer under them (see isLoopTab). */
+body.loop-tab #ui-input-area { display: none !important; }

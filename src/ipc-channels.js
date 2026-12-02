@@ -210,6 +210,7 @@ const IPC = Object.freeze({
   PTY_RESTART: 'pty-restart',
   PTY_SPAWN: 'pty-spawn',
   LOOP_HANDOFF: 'loop-handoff',
+  FOCUS_UI: 'focus-ui',               // renderer → main: a click in the UI while a web view held the keyboard
   LOOP_OPEN: 'loop-open',             // Loops tab "Open" → a tab attached to that loop's tmux session       // chat → a tmux-backed Claude terminal that carries the conversation on
   REGISTER_BROWSER_TOOLS: 'register-browser-tools',
   RENDERER_READY: 'renderer-ready',
