@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.26.1] - 2026-12-02
+
+### Fixed
+- **The Loops panel no longer shows up over other panels.** After switching away from Loops, a frozen copy of the Loopdeck page could stay on screen over the Browser, Storybook and pop-ups, ignore window resizes, and leave the Loops panel itself blank. The Loops panel now exists only while it's selected, so switching swaps it out completely. It reloads when you come back, so an expanded terminal or a half-typed reply there isn't kept.
+
+### Changed
+- **One number on Loops.** The Loops button shows the orange badge when loops need you, and otherwise how many are running. It used to show both, so one waiting loop read as two 1s.
+
 ## [1.26.0] - 2026-12-02
 
 ### Changed
