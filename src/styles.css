@@ -6289,3 +6289,13 @@ select.tabs-add-select-field { display: none; }
 
 /* Loop tabs are the loop's own terminal — no chat composer under them (see isLoopTab). */
 body.loop-tab #ui-input-area { display: none !important; }
+
+/* "Start loop #N" under a reply that links a PR — same row as the time (addReplyMeta). */
+.acp-msg-loop { width: auto; height: 20px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; margin-left: 8px;
+  border: 1px solid var(--spec-structural); border-radius: var(--radius-md); background: transparent; color: var(--spec-text-dim);
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  cursor: pointer; transition: color 0.1s, border-color 0.1s, background 0.1s; }
+.acp-msg-loop svg { width: 11px; height: 11px; }
+.acp-msg-loop:hover { color: var(--spec-text); border-color: var(--spec-accent); background: color-mix(in srgb, var(--spec-accent) 12%, transparent); }
+.acp-msg-loop.busy { opacity: 0.7; cursor: progress; }
+.acp-msg-loop.done { color: var(--spec-accent); border-color: var(--spec-accent); }

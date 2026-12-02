@@ -4240,6 +4240,7 @@ function addReplyMeta(s, bubble, text) {
 
   row.appendChild(copyBtn);
   row.appendChild(timeText);
+  for (const pr of prLinksIn(text)) row.appendChild(startLoopButton(pr));
   s.msgsEl.appendChild(row);
 
   // Click anywhere on the message copies it — unless the user is selecting text.
@@ -4248,6 +4249,47 @@ function addReplyMeta(s, bubble, text) {
     if (sel && !sel.isCollapsed) return;
     doCopy();
   });
+}
+
+// "Start loop" beside the time under a reply that links a GitHub PR: Loopdeck makes a
+// worktree on that PR's branch and starts Claude there, then the loop opens here in a tab
+// (type /steward to start the watch). A loop already on that PR just opens.
+function prLinksIn(text) {
+  const seen = new Map();
+  for (const m of String(text || '').matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g)) {
+    const key = m[1].toLowerCase() + '#' + m[2];
+    if (!seen.has(key)) seen.set(key, { url: `https://github.com/${m[1]}/pull/${m[2]}`, number: m[2] });
+  }
+  return [...seen.values()].slice(0, 3);
+}
+function startLoopButton(pr) {
+  const btn = document.createElement('button');
+  btn.className = 'acp-msg-loop';
+  btn.innerHTML = `${LOOP_ICON}<span>Start loop #${pr.number}</span>`;
+  btn.title = `Start a Loopdeck loop on PR #${pr.number}: a worktree on its branch with Claude running there (then type /steward)`;
+  btn.addEventListener('mousedown', e => e.preventDefault());
+  btn.addEventListener('click', async e => {
+    e.stopPropagation();                         // the bubble's click copies the message
+    if (btn.disabled) return;
+    btn.disabled = true; btn.classList.add('busy');
+    const label = btn.querySelector('span');
+    label.textContent = 'Starting…';
+    let r;
+    try { r = await ipcRenderer.invoke(IPC.LOOP_START_PR, { pr: pr.url }); } catch (err) { r = { ok: false, error: String(err) }; }
+    btn.classList.remove('busy');
+    if (!r || !r.ok) {
+      btn.disabled = false; label.textContent = `Start loop #${pr.number}`;
+      showToast(`Couldn't start a loop on #${pr.number}: ${(r && r.error) || 'unknown error'}`, { duration: 7000 });
+      return;
+    }
+    label.textContent = r.existed ? `Loop #${pr.number} ↗` : `Loop started #${pr.number} ↗`;
+    btn.disabled = false; btn.classList.add('done');
+    btn.onclick = ev => { ev.stopPropagation(); ipcRenderer.emit(IPC.LOOP_OPEN, null, { name: r.name, cwd: r.cwd }); };
+    ipcRenderer.emit(IPC.LOOP_OPEN, null, { name: r.name, cwd: r.cwd });   // open it here; type /steward to start the watch
+    showToast(r.existed ? `A loop on #${pr.number} was already running — opened it.`
+      : `Loop started on #${pr.number}. Type /steward in it to start the watch.${r.note ? ' ' + r.note : ''}`, { duration: 7000 });
+  });
+  return btn;
 }
 
 const COPY_ICON = '<svg viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M12.25 5.75H13.75C14.85 5.75 15.75 6.65 15.75 7.75V13.75C15.75 14.85 14.85 15.75 13.75 15.75H7.75C6.65 15.75 5.75 14.85 5.75 13.75V12.25"></path><path d="M10.25 2.25H4.25C3.15 2.25 2.25 3.15 2.25 4.25V10.25C2.25 11.35 3.15 12.25 4.25 12.25H10.25C11.35 12.25 12.25 11.35 12.25 10.25V4.25C12.25 3.15 11.35 2.25 10.25 2.25Z"></path></svg>';

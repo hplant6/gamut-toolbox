@@ -2566,6 +2566,33 @@ function loopdeckState() {
     req.on('error', () => resolve(null)); req.on('timeout', () => { req.destroy(); resolve(null); });
   });
 }
+// "Start loop" under a chat reply that links a PR: Loopdeck makes a worktree on the PR's
+// branch and starts Claude there (same as its paste box). Returns { ok, name, cwd, existed,
+// number, note } or { ok:false, error }.
+ipcMain.handle(IPC.LOOP_START_PR, async (_e, { pr } = {}) => {
+  pr = String(pr || '').trim();
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.test(pr)) return { ok: false, error: 'Not a PR link' };
+  if (!(await loopdeckUp())) {
+    try { await ensureLoopdeck(); } catch (_) {}
+    for (let i = 0; i < 20 && !(await loopdeckUp()); i++) await new Promise(r => setTimeout(r, 500));
+  }
+  return new Promise(resolve => {
+    const req = require('http').request(`http://127.0.0.1:4777/api/start?pr=${encodeURIComponent(pr)}`,
+      { method: 'POST', timeout: 180000, headers: { 'x-loopdeck': '1' } }, res => {   // a fresh worktree can take a while
+        let body = ''; res.setEncoding('utf8');
+        res.on('data', c => { if (body.length < 4e6) body += c; });
+        res.on('end', () => {
+          let j = null; try { j = JSON.parse(body); } catch (_) {}
+          if (res.statusCode !== 200 || !j || !j.started) return resolve({ ok: false, error: (j && j.error) || `Loopdeck said ${res.statusCode}` });
+          const s = j.started;
+          resolve({ ok: true, name: s.name, cwd: s.cwd || '', existed: !!s.existed, number: s.pr && s.pr.number, note: s.note || '' });
+        });
+      });
+    req.on('error', e => resolve({ ok: false, error: 'Loopdeck isn\'t running: ' + e.message }));
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: 'Loopdeck took too long' }); });
+    req.end();
+  });
+});
 ipcMain.handle(IPC.LOOPS_SUMMARY, async (_e, { start } = {}) => {
   const st = await loopdeckState();
   if (!st) { if (start) ensureLoopdeck().catch(() => {}); return { up: false, total: 0, you: 0 }; }
