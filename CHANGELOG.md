@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-02
+
+### Changed
+- **Browser, Loops and Storybook are one switch.** The Views bar has a single three-way switch in place of the Loops and Storybook pills. One panel is always selected, and a highlight slides to whichever is open. The Loops count and the "needs you" badge are still on Loops.
+- **Start a loop from the Loops panel.** The **+** beside Loops and its "Loop on a PR" pop-up are gone. Paste the PR link into the box at the top of the Loops panel instead; inside Gamut, the new loop opens as a tab. The pop-up could also appear behind the Loops panel.
+
+### Fixed
+- **A loop opened from the Loops panel takes your keyboard.** After "Open in Gamut", arrow keys and Enter could still go to the Loops panel. Gamut now switches back to the Browser and focuses the loop's terminal once the click has finished.
+
 ## [1.25.1] - 2026-12-01
 
 ### Fixed
