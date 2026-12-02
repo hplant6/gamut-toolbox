@@ -243,11 +243,40 @@ const OFFSCREEN_BOUNDS = { x: -10000, y: 0, width: 1, height: 1 };
 // reposition fns) when layout state changes — a missed member is how modals
 // ended up behind views in the past. Each member is idempotent and respects
 // modalOpen / rightPanelMode itself.
+// Every WebContentsView on the window should be one of ours. One that isn't — a Loops page
+// left behind somehow — would sit at its last spot over every panel and modal forever,
+// since nothing positions it. Matched by webContents id, so our own views are never touched.
+function sweepOrphanViews(tag) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const known = new Set([browserView, storybookView, devToolsView, popupBarView, popupContentView, ...customViews.values()]
+    .filter(v => v && v.webContents && !v.webContents.isDestroyed()).map(v => v.webContents.id));
+  let children = [];
+  try { children = mainWindow.contentView.children || []; } catch (_) {}
+  for (const v of children) {
+    const wc = v && v.webContents;
+    if (!wc || wc === mainWindow.webContents) continue;   // plain Views / the window's own page
+    if (!wc.isDestroyed() && known.has(wc.id)) continue;
+    viewLog(`${tag}: removing orphan view wc=${wc.isDestroyed() ? 'destroyed' : wc.id} ${wc.isDestroyed() ? '' : wc.getURL()}`);
+    try { mainWindow.contentView.removeChildView(v); freeView(v); } catch (e) { viewLog('  remove failed: ' + e.message); }
+  }
+}
+// Panel diagnostics → <userData>/view-debug.log (orphans removed, reposition errors, a
+// Browser page that closed itself). Async, capped at ~256 KB.
+let lastBrowserUrlForLog = '';
+function viewLog(line) {
+  try {
+    const fp = path.join(app.getPath('userData'), 'view-debug.log');
+    try { if (fs.statSync(fp).size > 256 * 1024) fs.renameSync(fp, fp + '.old'); } catch (_) {}
+    fs.promises.appendFile(fp, `${new Date().toISOString()} ${line}\n`).catch(() => {});
+  } catch (_) {}
+}
+// Each step runs on its own: one that throws must not leave the views after it where they
+// were (a Loops page still showing over the next panel). Errors go to view-debug.log —
+// uncaught main-process errors otherwise only reach a console nobody sees.
 function repositionAll() {
-  repositionBrowserView();
-  repositionRightPanelView();
-  repositionDevToolsView();
-  repositionInlinePopup();
+  for (const step of [repositionBrowserView, repositionRightPanelView, repositionDevToolsView, repositionInlinePopup]) {
+    try { step(); } catch (e) { viewLog(`${step.name} threw: ${(e && e.stack) || e}`); }
+  }
 }
 
 let splitFraction = 0.4;
@@ -588,6 +617,19 @@ function createWindow() {
   if (typeof browserView.setBorderRadius === 'function') browserView.setBorderRadius(0);
   attachConsoleCapture();
   browserView.webContents.loadURL(loadLastURL()).catch(() => {});
+  // A page may close itself (window.close() is allowed with one history entry), and in a
+  // WebContentsView that destroys the Browser for good — sign-in callback pages do it
+  // when promoted here from their pop-up. Every panel switch then threw on the dead view,
+  // so Loops / Storybook were never moved and stayed stuck on screen. The Browser panel
+  // isn't a pop-up: make close() a no-op in every page it loads.
+  {
+    const wc = browserView.webContents;
+    wc.on('dom-ready', () => {
+      wc.executeJavaScript('window.close = () => console.warn("[Gamut] window.close() ignored: this page is the Browser panel"); void 0', true).catch(() => {});
+    });
+    wc.once('destroyed', () => viewLog('browser page destroyed (closed itself?) — url ' + lastBrowserUrlForLog));
+    wc.on('did-navigate', (_, u) => { lastBrowserUrlForLog = u; });
+  }
   // Style the Browser page's scrollbar to match the app — shade 7 track + arrow buttons, shade 3 thumb (the grab handle)
   const WF_SCROLLBAR_CSS = [
     '::-webkit-scrollbar { width: 16px; height: 16px; }',
@@ -2467,6 +2509,7 @@ app.on('before-quit', () => { if (_projMemDir) clearProjectMemory(_projMemDir); 
 ipcMain.on(IPC.MODAL_OVERLAY, (_, { open } = {}) => {
   modalOpen = open;
   repositionAll();
+  sweepOrphanViews('modal');
 });
 
 ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
@@ -2478,6 +2521,7 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
     else ensureCustomView(url);
   }
   repositionAll();
+  sweepOrphanViews('switch');
   slRetarget();   // a pinned Sliders panel follows the page that's showing
 });
 
@@ -2570,7 +2614,7 @@ ipcMain.on(IPC.DESTROY_CUSTOM_VIEW, (_, url) => destroyCustomView(url));
 
 function repositionBrowserView(overrideFraction) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!browserView || browserView.webContents.isDestroyed()) return;
+  if (!browserView || !browserView.webContents || browserView.webContents.isDestroyed()) return;   // a page that closed itself leaves webContents undefined
   // While ghost-dragging a resize handle the view stays hidden (the renderer
   // shows a ghost frame); applied on drag-end.
   if (resizingDevice) { browserView.setBounds(OFFSCREEN_BOUNDS); return; }
