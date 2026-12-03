@@ -6662,6 +6662,7 @@ const TAB_TYPES = {
   console:   { label: 'Console' },
   storybook: { label: 'Storybook' },
   loops:     { label: 'Loops' },   // Loopdeck — every PR loop + what needs you (main starts it on open)
+  cued:      { label: 'Cued' },    // the Companion app's to-do list (an HTML panel: no native view)
 };
 const LOOPDECK_URL = 'http://localhost:4777/?gamut=1';   // keep in sync with main.js
 const BUILTIN_TAB_ORDER = Object.keys(TAB_TYPES);
@@ -6733,18 +6734,22 @@ function activateViewTab(tabId, silent = false) {
   const isProject   = tab.type === 'project';
   const isStorybook = tab.type === 'storybook';
   const isConsole   = tab.type === 'console';
+  const isCued      = tab.type === 'cued';
   tabBar.style.display             = isProject   ? '' : 'none';
   rightSb.style.display            = isStorybook ? 'flex' : 'none';
   window.__renderSbTab?.();   // show/hide the Storybook instance bar for this tab (set by the sb section)
   browserPlaceholder.style.display = isProject   ? '' : 'none';
   if (consolePanel) consolePanel.style.display = isConsole ? 'flex' : 'none';
+  const cuedPanel = document.getElementById('cued-panel');
+  if (cuedPanel) cuedPanel.style.display = isCued ? 'flex' : 'none';
+  if (isCued) window.__onCuedShown?.();
   consoleDrawer?.sync();   // drawer layout: shows the console under the page while Browser is active
   setProjectToolsVisible(isProject || isStorybook, !silent);   // pick tools also apply to the Storybook preview
   // The Console and Loops panels have no live web page, so none of the page tools
   // apply — hide every always-visible pick tool there. `disabled` also blocks their
   // Alt-hotkeys. No live page → hide the whole tool rail (not just its buttons), so the
   // divider grips close the gap and the corner fillets vanish.
-  const noPageTools = isConsole || tab.type === 'loops';
+  const noPageTools = isConsole || isCued || tab.type === 'loops';
   document.getElementById('toolbar')?.classList.toggle('no-page-tools', noPageTools);
   document.querySelectorAll('#toolbar > .pick-btn').forEach(b => {
     b.style.display = noPageTools ? 'none' : '';
@@ -6790,7 +6795,7 @@ function alignTabIconGaps() {
 // have their own buttons (the Storybook icon in the address bar, the Views-bar switch — Browser / Loops / Storybook
 // bar), so the only thing that can show here is the Console when it's laid out as a tab: a
 // labelled chip with ✕ back to the Browser while it's up.
-const PILL_VIEW_TYPES = new Set(['loops', 'storybook']);
+const PILL_VIEW_TYPES = new Set(['loops', 'storybook', 'cued']);
 const CHIP_CLOSE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>';
 function showBrowserView() {
   const b = tabsConfig.find(t => t.type === 'project');
@@ -6851,7 +6856,7 @@ function loopsTab() { return tabsConfig.find(t => t.type === 'loops'); }
 function paintLoopsPill() {
   const active = tabsConfig.find(x => x.id === activeViewTabId);
   let onBtn = null;
-  for (const [id, type] of [['btn-browser', 'project'], ['btn-loops', 'loops'], ['btn-storybook', 'storybook']]) {
+  for (const [id, type] of [['btn-browser', 'project'], ['btn-loops', 'loops'], ['btn-storybook', 'storybook'], ['btn-cued', 'cued']]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
     const on = !!active && active.type === type;
@@ -6910,6 +6915,192 @@ function paintLoopsPill() {
   window.addEventListener('focus', () => pollLoops());
   window.__pollLoops = pollLoops;
   pollLoops();
+})();
+
+// ── Cued: the Companion app's to-do list ─────────────────────────────
+// Fourth segment of the Views-bar switch. Main keeps the list in sync with the relay (through
+// the Companion's PC agent, src/cued-sync.js) and sends every change here; edits go back as
+// changes. Work / Personal like the phone; the segment's count is what's still cued in both.
+(function initCued() {
+  const btn = document.getElementById('btn-cued');
+  const panel = document.getElementById('cued-panel');
+  if (!btn || !panel) return;
+  const listEl = document.getElementById('cued-list');
+  const input = document.getElementById('cued-input');
+  const statusEl = document.getElementById('cued-status');
+  const countEl = document.getElementById('cued-count');
+  let items = [], status = 'connecting', openId = null, showDone = false;
+  let cat = localStorage.getItem('cathode-cued-cat') === 'personal' ? 'personal' : 'work';
+
+  btn.addEventListener('click', () => {
+    const t = tabsConfig.find(x => x.type === 'cued');
+    if (!t) return;
+    if (t.id === activeViewTabId) showBrowserView(); else activateViewTab(t.id);
+  });
+  window.__onCuedShown = () => {
+    ipcRenderer.send(IPC.CUED_POKE);
+    if (!openId) setTimeout(() => input.focus(), 60);
+  };
+
+  function apply(p) {
+    if (!p) return;
+    items = Array.isArray(p.items) ? p.items : items;
+    status = p.status || status;
+    render();
+  }
+  ipcRenderer.on(IPC.CUED_UPDATE, (_, p) => apply(p));
+  ipcRenderer.invoke(IPC.CUED_LIST).then(apply).catch(() => {});
+
+  const change = (c) => ipcRenderer.invoke(IPC.CUED_CHANGE, c).then(apply).catch(() => {});
+
+  function setCat(c) {
+    cat = c; localStorage.setItem('cathode-cued-cat', c); openId = null; render();
+  }
+  panel.querySelectorAll('.cued-cat').forEach(b => b.addEventListener('click', () => setCat(b.dataset.cat)));
+
+  // Title = first line, or the first ~70 characters broken at a sentence or word (as on the phone).
+  function split(raw) {
+    const text = raw.trim();
+    let title = text.split(/\r?\n/)[0];
+    if (title.length > 70) {
+      const cut = title.slice(0, 70);
+      const dot = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('!'), cut.lastIndexOf('?'));
+      if (dot > 20) title = cut.slice(0, dot + 1);
+      else { const sp = cut.lastIndexOf(' '); title = (sp > 0 ? cut.slice(0, sp) : cut) + '…'; }
+    }
+    return { title, notes: text === title ? '' : text };
+  }
+  function notesPreview(it) {
+    const notes = it.notes || '';
+    const core = it.title.endsWith('…') ? it.title.slice(0, -1) : it.title;
+    if (!notes.startsWith(core)) return notes;
+    const rest = notes.slice(core.length).trim();
+    return rest ? (it.title.endsWith('…') ? '…' + rest : rest) : '';
+  }
+
+  document.getElementById('cued-add').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const raw = input.value;
+    if (!raw.trim()) return;
+    const { title, notes } = split(raw);
+    const minOrder = items.reduce((m, it) => Math.min(m, it.order ?? 0), 1);
+    change({ id: crypto.randomUUID(), title, notes, category: cat, status: 'cued', order: minOrder - 1 });
+    input.value = '';
+  });
+
+  const when = (t) => {
+    if (!t) return '';
+    const d = new Date(t * 1000), now = new Date();
+    return d.toDateString() === now.toDateString() ? 'today'
+      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  };
+  const base = (f) => (f || '').split(/[\\/]/).filter(Boolean).pop() || '';
+  const CHECK = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+  const HAMMER = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5l3.5 3.5M7.5 5l3.5 3.5M8.75 7.25L3 13"/><path d="M8 2.5l2-1 4.5 4.5-1 2"/></svg>';
+
+  function row(it) {
+    const el = document.createElement('div');
+    el.className = 'cued-row' + (it.status === 'done' ? ' done' : '') + (it.status === 'building' ? ' building' : '');
+    el.dataset.id = it.id;
+    const preview = notesPreview(it);
+    const meta = [it.status === 'building' ? '<span class="cued-tag">Building</span>' : '',
+      it.folder ? `<span>${escHtml(base(it.folder))}</span>` : '',
+      `<span class="cued-date">${escHtml(when(it.created))}</span>`].filter(Boolean).join('');
+    el.innerHTML = `<button class="cued-check" title="${it.status === 'done' ? 'Cue again' : 'Mark done'}">${it.status === 'done' ? CHECK : it.status === 'building' ? HAMMER : ''}</button>
+      <div class="cued-main"><div class="cued-title">${escHtml(it.title)}</div>
+        ${preview ? `<div class="cued-notes">${escHtml(preview)}</div>` : ''}
+        <div class="cued-meta">${meta}</div></div>`;
+    el.querySelector('.cued-check').addEventListener('click', (e) => {
+      e.stopPropagation();
+      change({ ...it, status: it.status === 'done' ? 'cued' : 'done' });
+    });
+    el.querySelector('.cued-main').addEventListener('click', () => { openId = it.id; render(); });
+    return el;
+  }
+
+  function editor(it) {
+    const el = document.createElement('div');
+    el.className = 'cued-row cued-edit';
+    el.dataset.id = it.id;
+    const other = it.category === 'work' ? 'personal' : 'work';
+    el.innerHTML = `<textarea class="cued-e-title" rows="1" placeholder="Title" spellcheck="true"></textarea>
+      <textarea class="cued-e-notes" rows="4" placeholder="Notes — details, links, what done looks like" spellcheck="true"></textarea>
+      <div class="cued-e-actions">
+        <button class="cued-e-btn cued-e-del" type="button">Delete</button>
+        <button class="cued-e-btn cued-e-move" type="button">Move to ${other === 'work' ? 'Work' : 'Personal'}</button>
+        <span class="cued-e-spacer"></span>
+        <button class="cued-e-btn cued-e-cancel" type="button">Cancel</button>
+        <button class="cued-e-btn cued-e-save" type="button">Save</button>
+      </div>`;
+    const t = el.querySelector('.cued-e-title'), n = el.querySelector('.cued-e-notes');
+    t.value = it.title; n.value = it.notes || '';
+    const grow = (a) => { a.style.height = 'auto'; a.style.height = a.scrollHeight + 'px'; };
+    [t, n].forEach(a => a.addEventListener('input', () => grow(a)));
+    requestAnimationFrame(() => { grow(t); grow(n); t.focus(); t.setSelectionRange(t.value.length, t.value.length); });
+    const close = () => { openId = null; render(); };
+    const save = (extra = {}) => {
+      const title = t.value.replace(/\s*\n\s*/g, ' ').trim();
+      if (!title) return;
+      const notes = n.value.trim();
+      if (title !== it.title || notes !== (it.notes || '') || Object.keys(extra).length) change({ ...it, title, notes, ...extra });
+      close();
+    };
+    el.querySelector('.cued-e-save').addEventListener('click', () => save());
+    el.querySelector('.cued-e-cancel').addEventListener('click', close);
+    el.querySelector('.cued-e-move').addEventListener('click', () => save({ category: other, ...(other === 'personal' ? { folder: null } : {}) }));
+    el.querySelector('.cued-e-del').addEventListener('click', () => { change({ id: it.id, deleted: true }); close(); });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if (e.key === 'Enter' && (e.target === t || e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+    });
+    return el;
+  }
+
+  function render() {
+    const mine = items.filter(it => (it.category || 'personal') === cat);
+    const open = mine.filter(it => it.status !== 'done');
+    const done = mine.filter(it => it.status === 'done').sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+    if (openId && !items.some(it => it.id === openId)) openId = null;
+
+    panel.querySelectorAll('.cued-cat').forEach(b => {
+      const c = b.dataset.cat;
+      b.classList.toggle('active', c === cat);
+      const n = items.filter(it => (it.category || 'personal') === c && it.status !== 'done').length;
+      b.querySelector('.cued-n').textContent = n ? String(n) : '';
+    });
+    input.placeholder = cat === 'work' ? 'Cue an idea to build…' : 'Cue a reminder…';
+    statusEl.textContent = status === 'live' ? '' : status === 'offline' ? 'Offline — edits sync when back'
+      : status === 'nolink' ? 'Companion agent not running' : 'Connecting…';
+    statusEl.className = 'cued-status ' + status;
+
+    // keep an open editor (and what's typed in it) through remote updates
+    const ed = openId && listEl.querySelector('.cued-edit');
+    listEl.replaceChildren();
+    if (!open.length) {
+      const e = document.createElement('div');
+      e.className = 'cued-empty';
+      e.textContent = status === 'nolink' && !items.length
+        ? 'Cued syncs with the Claude Companion phone app through its PC agent, which isn’t running here.'
+        : cat === 'work' ? 'Nothing cued for work. Ideas you cue on the phone show up here.'
+        : 'Nothing personal cued. Errands and reminders from the phone show up here.';
+      listEl.appendChild(e);
+    }
+    for (const it of open) listEl.appendChild(it.id === openId ? (ed && ed.dataset.id === it.id ? ed : editor(it)) : row(it));
+    if (done.length) {
+      const h = document.createElement('button');
+      h.className = 'cued-done-head' + (showDone ? ' open' : '');
+      h.textContent = `Done · ${done.length}`;
+      h.addEventListener('click', () => { showDone = !showDone; render(); });
+      listEl.appendChild(h);
+      if (showDone) for (const it of done) listEl.appendChild(it.id === openId ? (ed && ed.dataset.id === it.id ? ed : editor(it)) : row(it));
+    }
+
+    const waiting = items.filter(it => it.status === 'cued').length;
+    countEl.hidden = !waiting;
+    countEl.textContent = String(waiting);
+    paintLoopsPill();   // the count changes the segment's width → move the thumb
+  }
+  render();
 })();
 
 // ── Storybook buttons (address bar + Storybook bar) ────────────────

@@ -203,6 +203,10 @@ const IPC = Object.freeze({
   COMPANION_CTL: 'companion-ctl',       // main → renderer: a phone control (switch project, show a chat, server start/stop)
   COMPANION_CTL_DONE: 'companion-ctl-done', // renderer → main: its result
   COMPANION_DESK: 'companion-desk',     // renderer → main: active project, its servers, the projects list (for the phone)
+  CUED_LIST: 'cued-list',               // renderer → main (invoke): { items, status } — the Companion's Cued list
+  CUED_CHANGE: 'cued-change',           // renderer → main (invoke): edits [{ id, …fields } | { id, deleted }] → items
+  CUED_UPDATE: 'cued-update',           // main → renderer: { items, status } after any change, here or elsewhere
+  CUED_POKE: 'cued-poke',               // renderer → main: retry now (panel opened)
   STATES_FORCE: 'states-force',
   STATES_CLEAR: 'states-clear',
   PICK_START: 'pick-start',

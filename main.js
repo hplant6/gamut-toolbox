@@ -4092,6 +4092,7 @@ ipcMain.on(IPC.ACP_KILL, (_, { id } = {}) => {
 // a message (typed in through the renderer, exactly as if it came from the composer), Stop,
 // Approve / Deny. Our permission prompts go back so the phone can show and push them.
 const { startCompanionLink } = require('./src/companion-link');
+const { startCuedSync } = require('./src/cued-sync');
 const PERM_VERBS = { execute: 'run a command', edit: 'edit a file', delete: 'delete files', move: 'move / rename files', fetch: 'fetch a URL' };
 let companionLink = null;
 function companionEvent(kind, claudeId, data) { if (companionLink && claudeId) companionLink.event(kind, claudeId, data); }
@@ -4228,14 +4229,31 @@ async function companionCommand({ kind, data = {} }) {
   return { ok: false, error: `Gamut can't do '${kind}' from the phone yet.` };
 }
 
+// ── Cued: the Companion's to-do list, kept in sync through the same agent ──
+let cuedSync = null;
+const cuedPayload = () => ({ items: cuedSync ? cuedSync.list() : [], status: cuedSync ? cuedSync.status() : 'nolink' });
+function readCompanionLinkFile() {
+  return wslExecFile(['bash', '-lc', 'cat ~/.config/claude-companion/link.json 2>/dev/null'], 6000)
+    .then(out => { try { return JSON.parse(out || ''); } catch (_) { return null; } });
+}
+function startCued() {
+  if (cuedSync) return;
+  cuedSync = startCuedSync({
+    readLinkFile: readCompanionLinkFile,
+    cachePath: path.join(app.getPath('userData'), 'cued.json'),
+    onChange: (items, status) => uiSend(IPC.CUED_UPDATE, { items, status }),
+    log: (...a) => console.log('[cued]', ...a),
+  });
+}
+ipcMain.handle(IPC.CUED_LIST, () => { startCued(); return cuedPayload(); });
+ipcMain.handle(IPC.CUED_CHANGE, (_, changes) => { startCued(); cuedSync.change(changes); return cuedPayload(); });
+ipcMain.on(IPC.CUED_POKE, () => cuedSync?.poke());
+
 function startCompanion() {
   if (companionLink) return;
   companionLink = startCompanionLink({
     // the same path on both platforms: inside WSL on Windows, the home folder on a Mac
-    readLinkFile: async () => {
-      const out = await wslExecFile(['bash', '-lc', 'cat ~/.config/claude-companion/link.json 2>/dev/null'], 6000);
-      try { return JSON.parse(out || ''); } catch (_) { return null; }
-    },
+    readLinkFile: readCompanionLinkFile,
     getSessions: () => [...acpSessions.values()]
       .filter(e => e.agent === 'claude' && e.sessionId)
       .map(e => ({ id: e.sessionId, cwd: e.cwd || '' })),
@@ -7532,6 +7550,7 @@ app.whenReady().then(async () => {
 
   createWindow();
   startCompanion();
+  startCued();
   // sysperf sampling is started on demand by the renderer (sysperf-active IPC)
   // when its panel is open, instead of running unconditionally for the app's life.
   setTimeout(() => startupUpdateCheck(), 4000);   // quiet, non-blocking

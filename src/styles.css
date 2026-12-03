@@ -6370,3 +6370,103 @@ body.loop-tab #ui-input-area { display: none !important; }
 .acp-msg-loop:hover { color: var(--spec-text); border-color: var(--spec-accent); background: color-mix(in srgb, var(--spec-accent) 12%, transparent); }
 .acp-msg-loop.busy { opacity: 0.7; cursor: progress; }
 .acp-msg-loop.done { color: var(--spec-accent); border-color: var(--spec-accent); }
+
+/* ── Cued — the Companion app's to-do list (Views-bar switch, 4th segment) ── */
+#cued-panel {
+  display: none;            /* JS toggles to flex */
+  flex: 1; min-height: 0; flex-direction: column;
+  margin: 8px 0 -2px;       /* same frame as the Console panel */
+  border-radius: 22px 22px 0 0;
+  background: var(--bg-browser);
+  overflow: hidden;
+}
+#cued-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 14px 6px; flex-shrink: 0;
+  border-bottom: 1px solid var(--border); background: var(--bg-panel);
+}
+#cued-cats { display: flex; gap: 2px; }
+.cued-cat .cued-n { margin-left: 6px; color: var(--spec-text-faint); font-variant-numeric: tabular-nums; }
+.cued-cat .cued-n:empty { margin-left: 0; }
+.cued-cat.active .cued-n { color: var(--spec-accent); opacity: 0.7; }
+.cued-status { font-family: var(--font-mono); font-size: 10px; color: var(--spec-text-faint); white-space: nowrap; }
+.cued-status.offline, .cued-status.nolink { color: var(--warning); }
+#cued-add {
+  display: flex; gap: 8px; padding: 12px 14px; flex-shrink: 0;
+}
+#cued-input {
+  flex: 1; min-width: 0; height: 34px; padding: 0 12px;
+  background: var(--spec-input-bg); color: var(--spec-text);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-family: var(--font-mono); font-size: 12px; outline: none;
+  transition: border-color 0.15s;
+}
+#cued-input:focus { border-color: var(--accent-border); }
+#cued-input::placeholder { color: var(--spec-text-faint); }
+button.cued-add-btn {
+  width: auto; height: 34px; padding: 0 14px;
+  background: var(--spec-input-bg); color: var(--spec-text-dim);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+}
+button.cued-add-btn:hover { color: var(--spec-accent); border-color: var(--accent-border); }
+#cued-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 16px; }
+.cued-row {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 10px; margin-bottom: 4px;
+  border-radius: var(--radius-md); background: var(--spec-dropdown-bg);
+  border: 1px solid transparent;
+}
+.cued-row:hover { border-color: var(--border); }
+button.cued-check {
+  flex: 0 0 18px; width: 18px; height: 18px; min-width: 0; min-height: 0; margin-top: 1px; padding: 0;
+  display: grid; place-items: center;
+  border-radius: 50%; border: 1.5px solid var(--spec-text-faint); background: transparent;
+  color: var(--text-on-accent); cursor: pointer; transition: border-color 0.15s, background 0.15s;
+}
+button.cued-check:hover { border-color: var(--success); background: transparent; }
+.cued-row.done button.cued-check { background: var(--success); border-color: var(--success); }
+.cued-row.building button.cued-check { border-color: var(--spec-accent); color: var(--spec-accent); }
+.cued-main { flex: 1; min-width: 0; cursor: pointer; }
+.cued-title { font-family: var(--font-ui); font-size: 13px; font-weight: 600; color: var(--spec-text); line-height: 1.35; overflow-wrap: anywhere; }
+.cued-row.done .cued-title { color: var(--spec-text-faint); text-decoration: line-through; text-decoration-color: var(--spec-text-faint); }
+.cued-notes {
+  margin-top: 3px; font-family: var(--font-mono); font-size: 11px; color: var(--spec-text-dim); line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line;
+}
+.cued-meta { display: flex; gap: 8px; margin-top: 4px; font-family: var(--font-mono); font-size: 10px; color: var(--spec-text-dim); }
+.cued-meta .cued-date { color: var(--spec-text-faint); }
+.cued-tag { font-family: var(--font-title); font-stretch: 112.5%; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-size: 9px; color: var(--spec-accent); }
+.cued-edit { flex-direction: column; align-items: stretch; gap: 8px; border-color: var(--accent-border); }
+.cued-edit textarea {
+  width: 100%; resize: none; overflow: hidden; box-sizing: border-box;
+  background: var(--spec-input-bg); color: var(--spec-text);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 9px; outline: none;
+}
+.cued-edit textarea:focus { border-color: var(--accent-border); }
+.cued-e-title { font-family: var(--font-ui); font-size: 13px; font-weight: 600; }
+.cued-e-notes { font-family: var(--font-mono); font-size: 11px; line-height: 1.45; min-height: 60px; }
+.cued-e-actions { display: flex; align-items: center; gap: 6px; }
+.cued-e-spacer { flex: 1; }
+button.cued-e-btn {
+  width: auto; height: 26px; padding: 0 10px;
+  background: transparent; color: var(--spec-text-dim);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 9px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+}
+button.cued-e-btn:hover { color: var(--spec-text); background: var(--btn-hover); }
+button.cued-e-del:hover { color: var(--danger); border-color: var(--danger); background: transparent; }
+button.cued-e-save { color: var(--text-on-accent); background: var(--spec-accent); border-color: var(--spec-accent); }
+button.cued-e-save:hover { color: var(--text-on-accent); background: var(--spec-accent); filter: brightness(1.1); }
+button.cued-done-head {
+  width: auto; height: 24px; margin: 12px 4px 6px; padding: 0;
+  background: transparent; border: none; color: var(--spec-text-faint);
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 9px; font-weight: 600;
+  letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer;
+}
+button.cued-done-head::before { content: '▸ '; }
+button.cued-done-head.open::before { content: '▾ '; }
+button.cued-done-head:hover { color: var(--spec-text-dim); background: transparent; }
+.cued-empty { padding: 24px 12px; font-family: var(--font-mono); font-size: 11px; color: var(--spec-text-faint); line-height: 1.6; }

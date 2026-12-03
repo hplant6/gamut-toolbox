@@ -109,6 +109,11 @@
             <span class="lp-icon" aria-hidden="true"><svg class="sb-icon" viewBox="0 0 25 25" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(0.5 0.5)"><path d="M12 20.5V5"/><path d="M12 20.5c3.5-2 7.5-2 11 0V5c-3.5-2-7.5-2-11 0C8.5 3 4.5 3 1 5v15.5c3.5-2 7.5-2 11 0Z"/></g></svg></span>
             <span class="lp-label">Storybook</span>
           </button>
+          <button id="btn-cued" class="vs-seg" title="Cued — your to-do list from the Companion app" aria-pressed="false">
+            <span class="lp-icon" aria-hidden="true"></span>
+            <span class="lp-label">Cued</span>
+            <span id="cued-count" class="lp-count" hidden></span>
+          </button>
         </div>
         <!-- Legacy project switcher pill — superseded by the app-bar project tabs; hidden, still wired -->
         <div id="project-switch" hidden>
@@ -1026,6 +1031,22 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- Cued — the Companion phone app's to-do list (Personal / Work), synced through the relay -->
+      <div id="cued-panel">
+        <div id="cued-toolbar">
+          <div id="cued-cats" role="group" aria-label="List">
+            <button class="console-filter cued-cat" data-cat="work">Work<span class="cued-n"></span></button>
+            <button class="console-filter cued-cat" data-cat="personal">Personal<span class="cued-n"></span></button>
+          </div>
+          <span id="cued-status" class="cued-status"></span>
+        </div>
+        <form id="cued-add" autocomplete="off">
+          <input id="cued-input" type="text" placeholder="Cue something…" spellcheck="true" maxlength="2000"/>
+          <button id="cued-add-btn" type="submit" class="cued-add-btn" title="Add (Enter)">Add</button>
+        </form>
+        <div id="cued-list"></div>
       </div>
 
       <!-- Console & Network — captured from the Browser page -->
