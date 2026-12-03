@@ -1631,6 +1631,16 @@
         <div class="ua-field"><span class="ua-flabel">Quiet for the chat on screen</span><button id="voice-quiet-watching" class="vt-switch" role="switch" aria-checked="false" title="Skip updates from the chat you’re looking at while Gamut is focused (approvals still speak)"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Voice mode: send when I pause</span><button id="voice-send-on-pause" class="vt-switch" role="switch" aria-checked="false" title="Off: nothing is sent until you tap the mic ring, so you can pause to think. On: a pause of about a second sends what you said."><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field">
+          <label class="ua-flabel" for="voice-visualizer">Voice mode visualizer</label>
+          <select id="voice-visualizer" class="ua-select">
+            <option value="mix">Mix — orb, wave and ring take turns</option>
+            <option value="orb">Orb</option>
+            <option value="wave">Wave</option>
+            <option value="ring">Ring</option>
+            <option value="strands">Strands (light)</option>
+          </select>
+        </div>
+        <div class="ua-field">
           <label class="ua-flabel" for="voice-summaries">Summaries from</label>
           <select id="voice-summaries" class="ua-select">
             <option value="auto">Local model, then Haiku</option>

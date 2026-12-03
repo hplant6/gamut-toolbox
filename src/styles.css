@@ -6497,3 +6497,8 @@ button.cued-act {
 button.cued-act:hover { color: var(--spec-accent); border-color: var(--accent-border); background: transparent; }
 button.cued-act.busy { color: var(--spec-accent); animation: cued-mic-busy 1s ease-in-out infinite; }
 button.cued-e-build { color: var(--spec-accent); border-color: var(--accent-border); }
+/* Voice mode's three.js visualizer (src/voice/viz3d.js): behind the ring, fading in once its
+   shaders are ready; the 2D strands stay underneath unseen (the ring's pulse reads their level). */
+.vp-viz { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: opacity 0.5s ease; }
+.vp-viz.ready { opacity: 1; }
+#voice-panel.viz3d .vp-wave { opacity: 0; }

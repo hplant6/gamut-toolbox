@@ -37,7 +37,7 @@ const dbfs = (block) => {
 };
 
 function createMic({ onLevel = () => {} } = {}) {
-  let ctx = null, stream = null, node = null, source = null;
+  let ctx = null, stream = null, node = null, source = null, analyser = null;
   let listening = null;   // the current listen: { blocks, ... }
   let muted = false;
 
@@ -52,15 +52,19 @@ function createMic({ onLevel = () => {} } = {}) {
     node = new AudioWorkletNode(ctx, 'gamut-mic-tap');
     node.port.onmessage = (e) => onBlock(e.data);
     source.connect(node);   // not connected onward: nothing is played back
+    analyser = ctx.createAnalyser();   // the 3D visualizer's ears (src/voice/viz3d.js)
+    analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.6;
+    source.connect(analyser);
   }
 
   function close() {
     cancel();
     try { source && source.disconnect(); } catch (_) {}
     try { node && node.disconnect(); } catch (_) {}
+    try { analyser && analyser.disconnect(); } catch (_) {}
     try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
     try { ctx && ctx.close(); } catch (_) {}
-    ctx = stream = node = source = null;
+    ctx = stream = node = source = analyser = null;
     onLevel(0);
   }
 
@@ -168,7 +172,7 @@ function createMic({ onLevel = () => {} } = {}) {
   function cancel() { finish(null); }
   function setMuted(v) { muted = !!v; if (muted) onLevel(0); }
 
-  return { open, close, listen, finishNow, cancel, clear, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
+  return { analyser: () => (analyser ? { node: analyser, sampleRate: RATE } : null), open, close, listen, finishNow, cancel, clear, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
 }
 
 module.exports = { createMic, RATE };

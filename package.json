@@ -34,6 +34,7 @@
     "monaco-editor": "^0.52.2",
     "node-pty": "^1.1.0",
     "sherpa-onnx-node": "1.12.40",
+    "three": "^0.183.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {

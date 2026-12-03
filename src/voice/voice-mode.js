@@ -23,6 +23,7 @@ const { createMic } = require('./mic');
 const { createConversation } = require('./conversation');
 const { parseCue } = require('./cue-intent');
 const { createWave } = require('./wave');
+const { createViz3d } = require('./viz3d');
 
 const ICON = {
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
@@ -113,6 +114,27 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (phase === 'working' || phase === 'transcribing') return { source: 'working' };
     return { source: 'none' };
   }, themePalette(panel));
+  // The three.js visualizer (vaporTV's looks), unless Settings → Voice picks Strands. It hears
+  // the mic while you talk and Claude's voice while it speaks; between, it drifts. The 2D wave
+  // keeps running underneath, unseen: the ring's pulse reads its smoothed level.
+  let viz = null;
+  const stage = panel.querySelector('.vp-stage');
+  const hearing = () => (phase === 'speaking' ? voice.speakingAnalyser?.() : (phase === 'listening' || phase === 'asking') && !muted ? mic.analyser() : null);
+  function startViz() {
+    stopViz();
+    const look = (voice.settings && voice.settings().visualizer) || 'mix';
+    if (look === 'strands') return;
+    viz = createViz3d(stage, { look, analyser: hearing, active: () => !!hearing() });
+    if (!viz.start()) { viz = null; return; }   // no WebGL: the strands it is
+    panel.classList.add('viz3d');
+  }
+  function stopViz() {
+    if (viz) viz.stop();
+    viz = null;
+    panel.classList.remove('viz3d');
+  }
+  voice.onVisualizer?.(() => { if (on) startViz(); });
+
   // The ring's outer pulse follows the same level (smoothed by the wave).
   let ringRaf = 0;
   const ringLoop = () => { panel.style.setProperty('--vp-level', String(Math.min(1, wave.level()))); ringRaf = requestAnimationFrame(ringLoop); };
@@ -284,6 +306,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     paintVolume();
     paint({ phase: 'starting' });
     wave.start();
+    startViz();
     if (!ringRaf) ringRaf = requestAnimationFrame(ringLoop);
 
     // The voice + the ears, downloaded on first use (with progress on the label).
@@ -313,6 +336,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     convo.stop();
     mic.close();
     wave.stop();
+    stopViz();
     cancelAnimationFrame(ringRaf); ringRaf = 0;
     voice.setVoiceModeSession(null);
     sessionId = null;
