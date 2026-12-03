@@ -4165,6 +4165,23 @@ html, body {
   border-radius: var(--radius-md); box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 200;
 }
 #vp-voice-menu.open { display: block; }
+/* Volume — a footer icon button; its slider opens upward in the voice menu's panel */
+#vp-volume-wrap { position: static; flex-shrink: 0; }               /* the slider anchors to #ui-footer, not the button */
+#vp-volume { height: 100%; }
+#vp-volume.open { color: var(--spec-text); background: var(--spec-structural); }
+#vp-volume-pop {
+  display: none; position: absolute; bottom: calc(100% + 5px); right: 0;   /* footer's right edge: on screen at any chat width */
+  align-items: center; gap: 12px; width: min(260px, 100%); padding: 10px 14px; box-sizing: border-box;
+  background: var(--spec-input-bg);                                    /* shade 7 — like the voice menu */
+  border-radius: var(--radius-md); box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 200;
+}
+#vp-volume-pop.open { display: flex; }
+#vp-volume-pop .voice-slider { flex: 1 1 auto; margin: 0; }
+#vp-volume-pct {
+  flex: none; width: 4ch; text-align: right;
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600;
+  letter-spacing: 0.06em; color: var(--spec-text-dim); font-variant-numeric: tabular-nums;
+}
 /* Done — in Send's seat, with its look */
 #vp-end {
   flex: none; width: 30%; height: auto; min-width: 0; padding: 0;

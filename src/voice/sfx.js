@@ -11,12 +11,12 @@ const SOUNDS = {
   stopped:   { file: 'stopped.m4a',    vol: 0.4 },   // Stop went through (long reverb tail: quieter)
 };
 
-function createSfx({ enabled = () => true } = {}) {
+function createSfx({ enabled = () => true, volume = () => 1 } = {}) {
   const cache = {};
   const el = (name) => {
     const s = SOUNDS[name];
     if (!s) return null;
-    if (!cache[name]) { const a = new Audio('sounds/' + s.file); a.preload = 'auto'; a.volume = s.vol; cache[name] = a; }
+    if (!cache[name]) { const a = new Audio('sounds/' + s.file); a.preload = 'auto'; cache[name] = a; }
     return cache[name];
   };
   return {
@@ -26,6 +26,8 @@ function createSfx({ enabled = () => true } = {}) {
       const a = el(name);
       if (!a) return;
       try { a.currentTime = 0; } catch (_) {}
+      // Each sound's own level, scaled by voice mode's volume (the one spoken replies use).
+      try { a.volume = Math.max(0, Math.min(1, SOUNDS[name].vol * (+volume() || 0))); } catch (_) {}
       a.play().catch(() => {});
     },
   };

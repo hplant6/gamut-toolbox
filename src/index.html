@@ -290,6 +290,13 @@
           <span id="save-prompt-tag">saved</span>
           <button id="vp-stop" class="vp-foot vp-fbtn" type="button" title="Stop the agent" hidden></button>
           <button id="vp-clear" class="vp-foot vp-fbtn vp-fbtn-text" type="button" title="Clear what it has heard" hidden>Clear</button>
+          <div id="vp-volume-wrap" class="vp-foot">
+            <button id="vp-volume" class="vp-fbtn" type="button" title="Volume" aria-haspopup="true" aria-expanded="false"></button>
+            <div id="vp-volume-pop" role="group" aria-label="Voice volume">
+              <input id="vp-volume-slider" type="range" min="0" max="100" step="5" value="90" class="ua-slider voice-slider" aria-label="Volume"/>
+              <span id="vp-volume-pct">90%</span>
+            </div>
+          </div>
           <button id="vp-mute" class="vp-foot vp-fbtn" type="button" title="Mute the microphone"></button>
           <button id="btn-voice-mode" type="button" title="Voice mode — talk with this chat" aria-pressed="false"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 7.5v3M6 5v8M9 3v12M12 5.5v7M15 7.5v3"/></svg></button>
           <button id="btn-save-prompt" title="Save as prompt">

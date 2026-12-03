@@ -31,6 +31,10 @@ const ICON = {
   question: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 9a3 3 0 1 1 4.2 2.8c-.8.4-1.2 1-1.2 1.9V15"/><circle cx="12" cy="19" r="0.6" fill="currentColor"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/></svg>',
   stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>',
+  // volume control: off / low / high
+  volOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h3l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>',
+  volLow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h3l5-4v14l-5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6"/></svg>',
+  volHigh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h3l5-4v14l-5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>',
   loader: '<span class="vp-loader"><i></i><i></i><i></i><i></i></span>',
 };
 
@@ -97,7 +101,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   const manual = () => !(voice.settings && voice.settings().sendOnPause);
 
   // The phone app's interface sounds, for the moments the chat's own alerts don't cover.
-  const sfx = createSfx({ enabled: soundsOn });
+  const sfx = createSfx({ enabled: soundsOn, volume: () => (voice.volume ? voice.volume() : 1) });
   sfx.preload();
   const stopAgent = () => { sfx.play('stopped'); interrupt(); };
 
@@ -215,6 +219,45 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   voiceBtn.addEventListener('click', (e) => { e.stopPropagation(); voiceMenu.classList.contains('open') ? closeVoiceMenu() : openVoiceMenu(); });
   document.addEventListener('click', (e) => { if (!voiceMenu.contains(e.target)) closeVoiceMenu(); });
 
+  // Volume — Claude's spoken replies and these sounds. The same setting as the Voice
+  // settings slider (voice.setVolume keeps the two in step). Click for the slider, which
+  // opens upward like the voice menu; the wheel over the button nudges it by 5%.
+  const volWrap = document.getElementById('vp-volume-wrap');
+  const volBtn = document.getElementById('vp-volume');
+  const volPop = document.getElementById('vp-volume-pop');
+  const volSlider = document.getElementById('vp-volume-slider');
+  const volPct = document.getElementById('vp-volume-pct');
+  function paintVolume() {
+    if (!volBtn || !voice.volume) return;
+    const pct = Math.round(voice.volume() * 100);
+    volBtn.innerHTML = pct === 0 ? ICON.volOff : pct < 50 ? ICON.volLow : ICON.volHigh;
+    volBtn.title = `Volume · ${pct}%`;
+    volSlider.value = pct;
+    volSlider.style.setProperty('--_pct', pct + '%');
+    volPct.textContent = pct + '%';
+  }
+  function closeVolume() { volPop?.classList.remove('open'); volBtn?.classList.remove('open'); volBtn?.setAttribute('aria-expanded', 'false'); }
+  if (volBtn && volPop && volSlider && voice.setVolume) {
+    paintVolume();
+    voice.onVolume?.(paintVolume);
+    volBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (volPop.classList.contains('open')) { closeVolume(); return; }
+      closeVoiceMenu();
+      paintVolume();
+      volPop.classList.add('open'); volBtn.classList.add('open'); volBtn.setAttribute('aria-expanded', 'true');
+      volSlider.focus();
+    });
+    volSlider.addEventListener('input', () => voice.setVolume(+volSlider.value / 100));
+    volBtn.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const next = Math.round(voice.volume() * 100) + (e.deltaY < 0 ? 5 : -5);
+      voice.setVolume(Math.max(0, Math.min(100, next)) / 100);
+    }, { passive: false });
+    volPop.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeVolume(); volBtn.focus(); } });
+    document.addEventListener('click', (e) => { if (!volWrap.contains(e.target)) closeVolume(); });
+  }
+
   async function enter() {
     if (on) return;
     const s = getSession();
@@ -227,6 +270,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true');
     btn.title = 'Back to typing';
     paintVoices();
+    paintVolume();
     paint({ phase: 'starting' });
     wave.start();
     if (!ringRaf) ringRaf = requestAnimationFrame(ringLoop);
@@ -267,6 +311,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     btn.classList.remove('active'); btn.setAttribute('aria-pressed', 'false');
     btn.title = 'Voice mode — talk with this chat';
     closeVoiceMenu();
+    closeVolume();
     phase = 'off';
   }
 

@@ -98,6 +98,18 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
   });
   queue.setVolume(settings.volume);
 
+  // One volume for everything spoken (and voice mode's sounds): the Voice settings slider
+  // and voice mode's own volume control both set it, and each follows the other.
+  const volumeListeners = new Set();
+  function setVolume(v) {
+    settings.volume = Math.max(0, Math.min(1, +v || 0));
+    queue.setVolume(settings.volume);   // the line being spoken changes too
+    saveSettings(settings);
+    const el = document.getElementById('voice-volume');
+    if (el && +el.value !== Math.round(settings.volume * 100)) { el.value = Math.round(settings.volume * 100); el.style.setProperty('--_pct', ((+el.value - +el.min) / ((+el.max - +el.min) || 1)) * 100 + '%'); }
+    volumeListeners.forEach(fn => { try { fn(settings.volume); } catch (_) {} });
+  }
+
   function voiceFor(projectId) {
     if (!projectId) return voiceById(settings.voice);
     return voiceById(settings.projectVoices[projectId] || hashVoice(projectId));
@@ -250,7 +262,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     const vol = $('voice-volume'), spd = $('voice-speed');
     vol.value = Math.round(settings.volume * 100); paintSlider(vol);
     spd.value = Math.round(settings.speed * 100); paintSlider(spd);
-    vol.addEventListener('input', () => { paintSlider(vol); settings.volume = +vol.value / 100; queue.setVolume(settings.volume); saveSettings(settings); });
+    vol.addEventListener('input', () => setVolume(+vol.value / 100));
     spd.addEventListener('input', () => { paintSlider(spd); settings.speed = +spd.value / 100; saveSettings(settings); });
 
     // Small on/off switches: which events speak, wording, quiet rule.
@@ -306,6 +318,9 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     stop: () => queue.clear(),
     openSettings,
     settings: () => ({ ...settings }),
+    volume: () => settings.volume,
+    setVolume,
+    onVolume: (fn) => { volumeListeners.add(fn); return () => volumeListeners.delete(fn); },
     voiceFor, setProjectVoice,
     turnEnded, permission, errored,
     ensureModel, warm, apiKeyFor,
