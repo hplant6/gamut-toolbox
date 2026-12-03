@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-03
+
+### Added
+- **Use Gamut from the Claude Companion phone app.** When the Companion's PC agent is running, Gamut links to it on its own. Nothing needs setting up. From the phone you can:
+  - continue any Gamut chat: send messages, press Stop, and approve or deny permission prompts (prompts also arrive as push notifications)
+  - start a new chat in a project
+  - see the open project, its servers and your project list, switch projects, and start, stop or restart a server
+  - open a chat in Gamut, hand a chat off to a loop, and open a loop's tab in Gamut
+
 ## [1.27.0] - 2026-12-02
 
 ### Added
