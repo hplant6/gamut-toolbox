@@ -3675,56 +3675,30 @@ function mountDropPrompt(card) {
   (document.getElementById('pty-sessions') || document.body).appendChild(card);
 }
 
-function openLoopTab(name, projectId) {
-  const id = openLoopTabInner(name, projectId);
-  const t = sessions.get(id);
-  if (t && !t._loopClickFocus) {   // a click anywhere on the terminal gives it the keyboard
-    t._loopClickFocus = true;
-    t.el.addEventListener('mouseup', () => { if (t.term) t.term.focus(); });
-  }
-  // Type straight into the loop (its trust prompt / question wants arrows + Enter).
-  const focus = () => { const t = sessions.get(id); if (t && t.term) t.term.focus(); };
-  requestAnimationFrame(focus); setTimeout(focus, 300); setTimeout(focus, 700);   // after main hands the window focus back
-  return id;
-}
-function openLoopTabInner(name, projectId) {
-  const attach = `tmux attach -t '=${name}'`;
-  const open = [...sessions.values()].find(x => x.type !== 'acp' && x.command === attach);
-  if (open) {
-    // Re-attach rather than just switching: the tab's attach may have ended ("Session
-    // ended") when the loop's Claude exited or was restarted. Attaching again is harmless
-    // for a live loop — tmux redraws the screen.
-    ipcRenderer.send(IPC.PTY_RESTART, { id: open.id, command: attach, cwd: projectDirFor(open.projectId) });
-    switchSession(open.id); return open.id;
-  }
-  return createSession(`Loop · ${name.replace(/^loop-/, '')}`, attach, false, false, undefined, projectId);
+// A loop lives in Loopdeck: show the Loops panel with that loop's card opened and in view.
+// (Loops used to open in a terminal tab here; Loopdeck already shows the loop and takes
+// messages, so the tab only got in the way.)
+function showLoopInLoopdeck(name) {
+  const t = loopsTab();
+  if (t && t.id !== activeViewTabId) activateViewTab(t.id);
+  if (name) ipcRenderer.send(IPC.LOOPS_FOCUS, { name });
+  setTimeout(() => window.__pollLoops?.(), 1500);
 }
 
-// Loops tab → "Open": tag the tab to the project whose folder the loop runs in, if any
-// (loop cwds are WSL paths; project roots are Windows paths).
 // Clicking the UI while it doesn't have the keyboard (a web view kept it, or took it with
 // it when it was removed) → ask main to give it back, then the click's target gets focus.
 document.addEventListener('pointerdown', () => { if (!document.hasFocus()) ipcRenderer.send(IPC.FOCUS_UI); }, true);
 
-ipcRenderer.on(IPC.LOOP_OPEN, (_, { name, cwd, fromLoops } = {}) => {
+// A loop to show (the phone's "open in Gamut", or an older Loopdeck page's Open link): the Loops panel, on that loop.
+ipcRenderer.on(IPC.LOOP_OPEN, (_, { name } = {}) => {
   if (!/^loop-[A-Za-z0-9_-]+$/.test(name || '')) return;
-  // Opened from the Loops panel → go back to the Browser so the Loops view (a separate web
-  // view that held focus for the click) is out of the way and can't take the keyboard back.
-  if (fromLoops && loopsTab()?.id === activeViewTabId) showBrowserView();
-  const norm = p => String(p || '').replace(/^\/mnt\/([a-z])\//i, (_, d) => d.toUpperCase() + ':/').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  let pid = '';
-  try {
-    const want = norm(cwd);
-    const p = JSON.parse(localStorage.getItem(LS.projects) || '[]').find(x => x.rootDir && want && (want === norm(x.rootDir) || want.startsWith(norm(x.rootDir) + '/')));
-    pid = (p && p.id) || '';
-  } catch (_) {}
-  openLoopTab(name, pid || currentProjectId());
+  showLoopInLoopdeck(name);
 });
 
 function createLoopButton(id) {
   const btn = document.createElement('button');
   btn.className = 'status-loop';
-  btn.title = 'Hand off to a loop — continue this chat in a terminal that keeps running (type /ship or /steward there)';
+  btn.title = 'Hand off to a loop — continue this chat as a Loopdeck loop that keeps running (start /steward or /ship from its card in Loops)';
   btn.innerHTML = LOOP_ICON;
   btn.addEventListener('click', async (e) => {
     e.stopPropagation();                                  // the status bar itself interrupts the agent
@@ -3740,7 +3714,7 @@ function createLoopButton(id) {
 
 // The hand-off itself (the loop button here, or the phone): fork into the loop's tmux
 // session, open a tab on it, and say which command starts the loop. → { ok, name, message } | { ok:false, error }
-async function handOffToLoop(id) {
+async function handOffToLoop(id, { show = true } = {}) {
   const s = acpSession(id);
   if (!s || s.status === 'connecting' || s.status === 'closed' || s.status === 'error') {
     return { ok: false, error: 'Wait for the chat to connect before handing it off.' };
@@ -3751,13 +3725,13 @@ async function handOffToLoop(id) {
   try { r = await ipcRenderer.invoke(IPC.LOOP_HANDOFF, { id, project }); }
   catch (err) { r = { ok: false, error: (err && err.message) || 'Hand-off failed.' }; }
   if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'Hand-off failed.' };
-  openLoopTab(r.name, s.projectId || '');
+  if (show) showLoopInLoopdeck(r.name);   // from the phone: leave the screen as it is
   const pr = r.pr;
-  const lead = r.existed ? 'Reattached to the running loop. '
+  const lead = r.existed ? 'That chat already has a loop — it\'s in Loops. '
     : r.restarted ? 'The loop had stopped — restarted it with its conversation. ' : '';
   const message = r.existed ? lead.trim()
-    : lead + (!pr ? 'No PR on this branch — type /ship in the terminal to open one. (To loop on an existing PR, paste it into Loopdeck instead.)'
-    : pr.state === 'OPEN' ? `PR #${pr.number} is open — type /steward in the terminal to start the loop.`
+    : lead + (!pr ? 'It\'s in Loops. No PR on this branch — send /ship from its card to open one. (To loop on an existing PR, paste it into Loopdeck instead.)'
+    : pr.state === 'OPEN' ? `It\'s in Loops. PR #${pr.number} is open — press Start steward on its card to start the watch.`
     : `PR #${pr.number} is ${pr.state.toLowerCase()} — nothing to loop on unless you open a new one (/ship).`);
   return { ok: true, name: r.name, message };
 }
@@ -4318,10 +4292,10 @@ function startLoopButton(pr) {
     }
     label.textContent = r.existed ? `Loop #${pr.number} ↗` : `Loop started #${pr.number} ↗`;
     btn.disabled = false; btn.classList.add('done');
-    btn.onclick = ev => { ev.stopPropagation(); ipcRenderer.emit(IPC.LOOP_OPEN, null, { name: r.name, cwd: r.cwd }); };
-    ipcRenderer.emit(IPC.LOOP_OPEN, null, { name: r.name, cwd: r.cwd });   // open it here; type /steward to start the watch
-    showToast(r.existed ? `A loop on #${pr.number} was already running — opened it.`
-      : `Loop started on #${pr.number}. Type /steward in it to start the watch.${r.note ? ' ' + r.note : ''}`, { duration: 7000 });
+    btn.onclick = ev => { ev.stopPropagation(); showLoopInLoopdeck(r.name); };
+    showLoopInLoopdeck(r.name);   // Loopdeck shows it and takes its messages — no terminal tab
+    showToast(r.existed ? `A loop on #${pr.number} was already running — it's in Loops.`
+      : `Loop started on #${pr.number} — it's in Loops. Press Start steward on its card to start the watch.${r.note ? ' ' + r.note : ''}`, { duration: 7000 });
   });
   return btn;
 }
@@ -11479,7 +11453,7 @@ ipcRenderer.on(IPC.COMPANION_CTL, async (_, { token, action, args = {} } = {}) =
         res = { ok: true };
       }
     } else if (action === 'handoff') {
-      const r = await handOffToLoop(args.id);
+      const r = await handOffToLoop(args.id, { show: false });
       res = r.ok ? { ok: true, extra: { loop: r.name, note: r.message } } : r;
     } else if (action === 'switch') res = ctl.switchProject(args.project);
     else if (action === 'server') res = await ctl.server(args.server, args.op);

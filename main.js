@@ -2724,8 +2724,8 @@ ipcMain.on(IPC.RIGHT_PANEL_MODE, (_, mode) => {
 // isn't answering (WSL-side on Windows, native on macOS), then reloads the view once
 // it is. If ~/loopdeck isn't there the start simply fails and the view shows the
 // connection error — Gamut works the same without it.
-// ?gamut=1 tells the page it's inside Gamut, so it offers "Open" (gamut://attach/…)
-// instead of a tmux command to copy.
+// ?gamut=1 tells the page it's inside Gamut (no tmux attach command to copy; loops are
+// worked from their cards). #focus=<loop> opens and scrolls to one loop's card.
 const LOOPDECK_URL = 'http://localhost:4777/?gamut=1';
 let _loopdeckStarting = null;
 function loopdeckUp() {
@@ -2810,6 +2810,16 @@ function ensureLoopdeckView() {
   });
   return view;
 }
+// Show one loop's card in the Loops view (just started, or handed off): the page watches
+// its hash. Set after a load in progress, so a reload (Loopdeck just started) keeps it.
+ipcMain.on(IPC.LOOPS_FOCUS, (_, { name } = {}) => {
+  if (!/^loop-[A-Za-z0-9_-]+$/.test(name || '')) return;
+  const view = ensureLoopdeckView();
+  const wc = view && view.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const set = () => wc.executeJavaScript(`location.hash = ${JSON.stringify('focus=' + name)}`).catch(() => {});
+  if (wc.isLoading()) wc.once('did-finish-load', set); else set();
+});
 function ensureLoopdeck() {
   if (_loopdeckStarting) return _loopdeckStarting;
   _loopdeckStarting = (async () => {
