@@ -14330,6 +14330,8 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       edit.innerHTML = '<span class="mc-hd-edit-k">last edit:</span> <span class="mc-hd-edit-v"></span>';
       edit.querySelector('.mc-hd-edit-v').textContent = fmtLastActive(p.lastActiveAt);
       r.append(badge, edit);
+      const cb = cleanupBadgeText(p);
+      if (cb) { const c = document.createElement('div'); c.className = 'mc-cleanup ' + cb.cls; c.textContent = cb.text; c.title = cb.tip; r.append(c); }
       hd.append(l, r);
       return hd;
     }
@@ -14380,6 +14382,170 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       });
     }
 
+    // ── Project cleanup ────────────────────────────────────────────────
+    // Most projects are one-off PRs. Once a project's PR is merged (or closed) and it
+    // has gone unused for CLEANUP_DAYS, Gamut offers to delete it for good — always
+    // asking first, in a card that drops into the chat column (never a modal). A project
+    // marked Keep (p.lifecycle = 'keep'; new blank projects start that way) never is.
+    // Main (PROJECT_CLEANUP_*) checks what's at risk and refuses to delete uncommitted or
+    // unpushed work, stashes, running servers, or a folder shared with another project.
+    const CLEANUP_DAYS = 5;
+    const CLEANUP_LS = { snooze: 'cathode-cleanup-snooze', log: 'cathode-cleanup-log' };
+    const cleanupState = new Map();   // projectId → { s (main's report), dueAt, ready }
+    let cleanupLastRun = 0, cleanupRunning = false, cleanupCard = null;
+    const DAY = 86400000;
+    const isKeeper = (p) => p && p.lifecycle === 'keep';
+    function cleanupDue(p, s) {
+      if (!s || !s.pr || (s.pr.state !== 'MERGED' && s.pr.state !== 'CLOSED')) return null;
+      const done = Date.parse(s.pr.mergedAt || s.pr.closedAt || '') || 0;
+      if (!done) return null;
+      // The clock starts at whichever is latest: the merge, your last visit, or the last commit.
+      return Math.max(done, p.lastActiveAt || 0, s.tipDate || 0) + CLEANUP_DAYS * DAY;
+    }
+    async function runCleanupCheck({ prompt = true } = {}) {
+      if (cleanupRunning) return;
+      cleanupRunning = true;
+      try {
+        const list = loadProjects().filter(p => p.rootDir && !isKeeper(p));
+        const res = await ipcRenderer.invoke(IPC.PROJECT_CLEANUP_STATUS, {
+          projects: list.map(p => ({ id: p.id, rootDir: p.rootDir, branch: p.branch || '', branchScoped: !!p.branchScoped })),
+        }).catch(() => []);
+        cleanupState.clear();
+        for (const s of res || []) {
+          const p = list.find(x => x.id === s.id);
+          if (!p || s.error) continue;
+          const dueAt = cleanupDue(p, s);
+          cleanupState.set(p.id, { s, dueAt, ready: !!dueAt && Date.now() >= dueAt });
+        }
+        cleanupLastRun = Date.now();
+        if (mcModal?.classList.contains('open')) renderMC();
+        if (prompt) maybeShowCleanupCard();
+      } finally { cleanupRunning = false; }
+    }
+    function maybeShowCleanupCard() {
+      if (cleanupCard) return;
+      let snooze = 0; try { snooze = +localStorage.getItem(CLEANUP_LS.snooze) || 0; } catch (_) {}
+      if (Date.now() < snooze) return;
+      const ready = [...cleanupState.entries()].filter(([id, c]) => c.ready && getProject(id));
+      if (!ready.some(([, c]) => !(c.s.blockers || []).length)) return;   // nothing deletable → don't nag
+      // Another drop card (a name prompt, "open your app?") is showing: try again later.
+      if (document.querySelector('#pty-sessions > .pc-drop')) { setTimeout(maybeShowCleanupCard, 5 * 60000); return; }
+      showCleanupCard(ready);
+    }
+    const fmtDay = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+    function showCleanupCard(ready) {
+      const card = document.createElement('div');
+      card.className = 'pc-prompt cleanup-prompt';
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-label', 'Clean up finished projects');
+      const title = document.createElement('div'); title.className = 'np-title'; title.textContent = 'Clean up finished projects';
+      const desc = document.createElement('div'); desc.className = 'pc-text np-desc';
+      desc.textContent = `Their PRs were merged or closed, and you haven't opened them for ${CLEANUP_DAYS} days. Deleting removes them from your computer for good. Their PRs stay on GitHub.`;
+      const rows = document.createElement('div'); rows.className = 'cu-rows';
+      const acts = document.createElement('div'); acts.className = 'pc-acts';
+      const later = document.createElement('button'); later.type = 'button'; later.className = 'modal-btn-cancel'; later.textContent = 'Not now';
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'modal-btn-confirm cu-delete';
+      acts.append(later, del);
+      const items = [];
+      for (const [id, c] of ready) {
+        const p = getProject(id); const s = c.s; const blocked = (s.blockers || []).length > 0;
+        const row = document.createElement('label'); row.className = 'cu-row' + (blocked ? ' cu-blocked' : '');
+        const box = document.createElement('input'); box.type = 'checkbox'; box.checked = !blocked; box.disabled = blocked;
+        const info = document.createElement('div'); info.className = 'cu-info';
+        const nm = document.createElement('div'); nm.className = 'cu-name'; nm.textContent = p.name;
+        const meta = document.createElement('div'); meta.className = 'cu-meta';
+        const what = s.kind === 'branch' ? 'branch only — the folder is shared' : s.kind === 'worktree' ? 'worktree' : 'folder';
+        meta.textContent = `${s.branch} · PR #${s.pr.number} ${s.pr.state === 'MERGED' ? 'merged' : 'closed'} ${fmtDay(s.pr.mergedAt || s.pr.closedAt)} · deletes the ${what}`;
+        info.append(nm, meta);
+        if (blocked) { const w = document.createElement('div'); w.className = 'cu-why'; w.textContent = "Can't delete: " + s.blockers.join(', '); info.append(w); }
+        const status = document.createElement('div'); status.className = 'cu-status';
+        const keep = document.createElement('button'); keep.type = 'button'; keep.className = 'cu-keep'; keep.textContent = 'Keep';
+        keep.title = 'Keep this project — never offer to delete it';
+        row.append(box, info, status, keep);
+        rows.append(row);
+        const item = { id, p, s, row, box, status, keep };
+        keep.addEventListener('click', (e) => {
+          e.preventDefault();
+          updateProject(id, x => { x.lifecycle = 'keep'; });
+          cleanupState.delete(id);
+          row.remove(); items.splice(items.indexOf(item), 1); paintDel();
+          if (!items.length) close();
+        });
+        box.addEventListener('change', paintDel);
+        items.push(item);
+      }
+      function paintDel() {
+        const n = items.filter(i => i.box.checked && !i.box.disabled).length;
+        del.textContent = n ? `Delete ${n} project${n === 1 ? '' : 's'}` : 'Delete';
+        del.disabled = !n;
+      }
+      function close() { card.remove(); cleanupCard = null; }
+      later.addEventListener('click', () => {
+        try { localStorage.setItem(CLEANUP_LS.snooze, String(Date.now() + DAY)); } catch (_) {}
+        close();
+      });
+      del.addEventListener('click', async () => {
+        const picked = items.filter(i => i.box.checked && !i.box.disabled);
+        if (!picked.length) return;
+        del.disabled = true; later.disabled = true;
+        items.forEach(i => { i.box.disabled = true; i.keep.disabled = true; });
+        let failed = 0;
+        for (const it of picked) {
+          it.status.textContent = 'Deleting…'; it.row.classList.add('cu-busy');
+          // Close its chats first: an agent working in the folder keeps files open.
+          for (const [sid, sess] of [...sessions]) if (sess.projectId === it.id) { try { closeSession(sid); } catch (_) {} }
+          await new Promise(r => setTimeout(r, 800));
+          const all = loadProjects().filter(x => x.id !== it.id);
+          const keepDirs = all.flatMap(x => [x.rootDir, ...(x.linkedDirs || [])]).filter(Boolean);
+          const p = getProject(it.id) || it.p;
+          const r = await ipcRenderer.invoke(IPC.PROJECT_CLEANUP_DELETE, {
+            project: { id: p.id, rootDir: p.rootDir, branch: p.branch || '', branchScoped: !!p.branchScoped }, keepDirs,
+          }).catch(e => ({ ok: false, error: String(e) }));
+          it.row.classList.remove('cu-busy');
+          if (r && r.ok) {
+            try {
+              const log = JSON.parse(localStorage.getItem(CLEANUP_LS.log) || '[]');
+              log.unshift({ name: p.name, dir: p.rootDir, branch: it.s.branch, pr: it.s.pr.url, removed: r.removed, at: Date.now() });
+              localStorage.setItem(CLEANUP_LS.log, JSON.stringify(log.slice(0, 200)));
+            } catch (_) {}
+            removeProject(it.id);
+            cleanupState.delete(it.id);
+            it.status.textContent = 'Deleted'; it.row.classList.add('cu-done');
+          } else {
+            failed++;
+            it.status.textContent = '';
+            const w = document.createElement('div'); w.className = 'cu-why'; w.textContent = (r && r.error) || 'Delete failed.';
+            it.row.querySelector('.cu-info').append(w); it.row.classList.add('cu-failed');
+          }
+        }
+        if (mcModal?.classList.contains('open')) renderMC();
+        const ok = picked.length - failed;
+        acts.innerHTML = '';
+        const done = document.createElement('button'); done.type = 'button'; done.className = 'modal-btn-confirm'; done.textContent = 'Done';
+        done.addEventListener('click', close);
+        acts.append(done);
+        if (!failed) { showToast(`Deleted ${ok} finished project${ok === 1 ? '' : 's'}`, { duration: 4000 }); setTimeout(close, 2500); }
+      });
+      card.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !del.disabled) { e.stopPropagation(); later.click(); } });
+      paintDel();
+      card.append(title, desc, rows, acts);
+      cleanupCard = card;
+      mountDropPrompt(card);
+    }
+    // Mission Control: how close a project is to being offered for cleanup.
+    function cleanupBadgeText(p) {
+      if (isKeeper(p)) return { text: 'Kept', cls: 'cu-b-keep', tip: 'Never offered for cleanup' };
+      const c = cleanupState.get(p.id);
+      if (!c || !c.dueAt) return null;
+      if ((c.s.blockers || []).length && c.ready) return { text: "Can't clean up", cls: 'cu-b-blocked', tip: c.s.blockers.join(', ') };
+      if (c.ready) return { text: 'Ready to clean up', cls: 'cu-b-ready', tip: `PR #${c.s.pr.number} ${c.s.pr.state.toLowerCase()}` };
+      const days = Math.max(1, Math.ceil((c.dueAt - Date.now()) / DAY));
+      return { text: `Cleanup in ${days}d`, cls: 'cu-b-soon', tip: `PR #${c.s.pr.number} ${c.s.pr.state.toLowerCase()} — offered for cleanup ${days} day${days === 1 ? '' : 's'} after you last use it` };
+    }
+    setTimeout(() => runCleanupCheck(), 90000);              // once the app has settled
+    setInterval(() => runCleanupCheck(), 6 * 3600000);
+    window.__cleanupCheck = () => { try { localStorage.removeItem(CLEANUP_LS.snooze); } catch (_) {} return runCleanupCheck(); };
+
     // Create New Project — a blank-slate folder (mkdir + git init + manifest), activated.
     async function createNewProject() {
       // From Mission Control (a modal over everything): close it, so the prompt in the chat column shows.
@@ -14395,6 +14561,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       busy.dismiss();
       if (!res || !res.ok) { showToast('Create failed: ' + ((res && res.error) || 'unknown'), { duration: 6000 }); return; }
       const created = registerProject(res.dir, res.name);
+      if (created) updateProject(created.id, x => { x.lifecycle = 'keep'; });   // a blank project isn't a one-off PR
       markChatFirst(created && created.id);   // nothing to show yet → chat-only until the agent serves something
       activateProject(res.dir, res.name);
       renderMC();
@@ -14430,6 +14597,8 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
         menu.appendChild(b);
       };
       item('Export project', '', () => exportProject(p));
+      if (isKeeper(p)) item('Allow cleanup after its PR', '', () => { updateProject(p.id, x => { delete x.lifecycle; }); renderMC(); runCleanupCheck({ prompt: false }); });
+      else item('Keep (never clean up)', '', () => { updateProject(p.id, x => { x.lifecycle = 'keep'; }); cleanupState.delete(p.id); renderMC(); });
       item('Remove project', 'mc-menu-item-danger', () => { removeProject(p.id); renderMC(); });
 
       (document.querySelector('.mc-screen') || document.body).appendChild(menu);
@@ -14635,6 +14804,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       for (const p of loadProjects()) { await seedServers(p); }
       renderMC();
       mc.open();
+      if (Date.now() - cleanupLastRun > 30 * 60000) runCleanupCheck({ prompt: false });   // badges stay current
       clearInterval(statusTimer); clearInterval(ramTimer);
       statusTimer = setInterval(refreshStatus, 3000);
       ramTimer = setInterval(() => { refreshRam(); refreshUntracked(); }, 5000);

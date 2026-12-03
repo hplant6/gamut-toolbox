@@ -549,6 +549,12 @@ html, body {
 .mc-badge { font-family: var(--font-mono); font-weight: 900; font-size: 12px; text-transform: uppercase; letter-spacing: 0.02em; padding: 2px 6px; border-radius: 3px; line-height: 1.1; }
 .mc-badge-active { background: var(--mc-green); color: #000; }
 .mc-badge-idle { background: var(--spec-structural); color: #fff; }
+/* Project cleanup badge (renderer.js cleanupBadgeText) */
+.mc-cleanup { font-family: var(--font-mono); font-size: 11px; white-space: nowrap; margin-top: 4px; text-align: right; }
+.mc-cleanup.cu-b-soon    { color: var(--spec-text-dim); }
+.mc-cleanup.cu-b-ready   { color: var(--warning); font-weight: 700; }
+.mc-cleanup.cu-b-blocked { color: var(--danger); }
+.mc-cleanup.cu-b-keep    { color: var(--spec-text-dim); }
 
 /* Active card — server table */
 .mc-table { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -960,6 +966,32 @@ html, body {
 .np-prompt .np-title { font-family: var(--font-title); font-stretch: 112.5%; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--spec-text); }
 .np-prompt .np-desc { color: var(--spec-text-dim); font-size: 12px; }
 .np-prompt .np-desc code { color: var(--spec-text); }
+/* Project cleanup card — a .pc-drop in the chat column, like the name prompt */
+.cleanup-prompt .np-title { font-family: var(--font-title); font-stretch: 112.5%; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--spec-text); }
+.cleanup-prompt .np-desc { color: var(--spec-text-dim); font-size: 12px; }
+.cu-rows { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
+.cu-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; background: var(--spec-input-bg); border: 1px solid var(--spec-structural); border-radius: 7px; cursor: pointer; }
+.cu-row input[type=checkbox] { margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.cu-info { flex: 1 1 auto; min-width: 0; }
+.cu-name { font-family: var(--font-mono); font-size: 12.5px; color: var(--spec-text); }
+.cu-meta { font-family: var(--font-mono); font-size: 11px; color: var(--spec-text-dim); word-break: break-word; }
+.cu-why { font-family: var(--font-mono); font-size: 11px; color: var(--danger); margin-top: 2px; }
+.cu-blocked { opacity: 0.75; cursor: default; }
+.cu-status { flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--spec-text-dim); align-self: center; }
+.cu-done .cu-status { color: var(--success); }
+.cu-done .cu-name { text-decoration: line-through; color: var(--spec-text-dim); }
+.cu-busy { opacity: 0.7; }
+.cu-keep {   /* text button: reset the app's 28×28 bare-button default */
+  flex: none; width: auto; height: 22px; min-width: 0; padding: 0 8px; align-self: center;
+  background: transparent; border: 1px solid var(--spec-structural); border-radius: 5px;
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--spec-text-dim); cursor: pointer;
+}
+.cu-keep:hover:not(:disabled) { color: var(--spec-text); background: var(--spec-structural); }
+.cu-done .cu-keep, .cu-failed .cu-keep { display: none; }
+.cleanup-prompt .cu-delete { background: var(--danger); color: #fff; }
+.cleanup-prompt .cu-delete:hover:not(:disabled) { background: var(--danger); filter: brightness(1.1); }
+.cleanup-prompt .cu-delete:disabled { opacity: 0.5; cursor: default; }
 /* Chat-first new project: "your app is running — open it?" card (inline in the chat, or floating as a .pc-prompt) */
 .cf-offer .cf-acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .cf-offer.pc-prompt .cf-acts { justify-content: flex-end; margin-top: 0; }

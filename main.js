@@ -1332,6 +1332,153 @@ ipcMain.handle(IPC.PROJECT_CREATE, async (_, { parentDir, name } = {}) => {
     return { ok: true, dir, name: nm };
   } catch (e) { return { ok: false, error: e.message }; }
 });
+// ── Project cleanup: finished PR projects, deleted for good (after asking) ──────────
+// The renderer decides *when* (PR merged/closed + 5 days unused); main reports what's
+// at risk and does the delete. Three kinds of project, deleted differently:
+//   branch   — a branch-scoped project sharing its base project's folder: only the
+//              local branch is deleted, never the folder (it IS the base project).
+//   worktree — a git worktree: `git worktree remove` from its main repo, then the branch.
+//   clone    — a folder of its own with a full repo: the folder is deleted.
+const CLEANUP_BASE_BRANCHES = new Set(['main', 'master', 'develop', 'dev', 'trunk']);
+const nixPath = (p) => process.platform === 'win32' ? toWslPath(p) : p;
+// The branch's PR via gh (installed WSL-side on Windows; native elsewhere). stdout only:
+// gh prints hints on stderr. → { known, pr } — known:false when gh couldn't say.
+async function cleanupPrFor(dir, branch) {
+  const r = await wslRun(`cd ${shq(nixPath(dir))} && gh pr view ${shq(branch)} --json number,state,url,mergedAt,closedAt,headRefOid 2>/dev/null`, 20000);
+  const line = String(r.out || '').split('\n').map(l => l.trim()).filter(l => l.startsWith('{')).pop();
+  if (r.ok && line) { try { return { known: true, pr: JSON.parse(line) }; } catch (_) {} }
+  // A clean "no PR" answer, as opposed to gh failing (offline, signed out, not a GitHub repo).
+  const probe = await wslRun(`cd ${shq(nixPath(dir))} && gh pr view ${shq(branch)} --json number 2>&1 >/dev/null | head -1`, 20000);
+  if (/no pull requests found/i.test(probe.out || '')) return { known: true, pr: null };
+  return { known: false, pr: null };
+}
+const gitCount = (r) => (r.ok ? (parseInt(r.out, 10) || 0) : null);
+// Uncommitted changes, by count (-1 = couldn't tell). Windows git can't read symlinks
+// made from WSL (mono's .claude/skills/*, infra/…: index mode 120000), so it reports each
+// as deleted or modified — dozens of phantom changes. Those paths are left out on
+// Windows; everything else counts. (WSL's own git sees them fine but takes minutes on a
+// /mnt/c checkout this size.)
+async function cleanupDirtyCount(dir) {
+  const st = await gitRun(dir, ['status', '--porcelain'], 120000);
+  if (!st.ok) return -1;
+  let lines = st.out.split('\n').filter(Boolean);
+  if (process.platform === 'win32' && lines.length) {
+    const ls = await gitRun(dir, ['ls-files', '-s'], 60000);
+    const links = new Set(ls.ok ? ls.out.split('\n').filter(l => l.startsWith('120000 ')).map(l => l.split('\t').pop()) : []);
+    // "XY path" — but gitRun trims the output, so the first line may have lost its leading space.
+    const pathOf = (l) => l.replace(/^\s*\S{1,2}\s+/, '').replace(/^"|"$/g, '').split(' -> ').pop().replace(/\/$/, '');
+    lines = lines.filter(l => !links.has(pathOf(l)));
+  }
+  return lines.length;
+}
+// A main checkout, not a one-off PR folder: never offered for cleanup, whatever its
+// branch says (C:\mono can sit on a merged feature branch). It is one when its folder is
+// named after its repo (mono/, gamut-toolbox/), when worktrees hang off it, or when it
+// holds Gamut itself or your home folder.
+async function cleanupIsBaseCheckout(dir) {
+  const norm = (p) => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+  const d = norm(dir);
+  for (const k of [require('os').homedir(), __dirname]) { const n = norm(k); if (n === d || n.startsWith(d + path.sep)) return 'holds Gamut or your home folder'; }
+  const url = await gitRun(dir, ['config', '--get', 'remote.origin.url'], 10000);
+  const repo = url.ok ? url.out.replace(/\.git$/i, '').split(/[\/:]/).pop().toLowerCase() : '';
+  if (repo && repo === path.basename(dir).toLowerCase()) return 'the main checkout of ' + repo;
+  const wt = await gitRun(dir, ['worktree', 'list', '--porcelain'], 10000);
+  if (wt.ok && (wt.out.match(/^worktree /gm) || []).length > 1) return 'other worktrees hang off it';
+  return '';
+}
+async function cleanupInspect({ id, rootDir, branch, branchScoped }) {
+  const out = { id, exists: !!rootDir && fs.existsSync(rootDir), kind: 'clone', branch: '', pr: null, prKnown: false, dirty: 0, unpushed: 0, stashes: 0, running: [], tipDate: 0, tip: '', checkedOut: false, problems: [] };
+  if (!out.exists) return out;
+  const g = gitDirs(rootDir);
+  if (!g) { out.problems.push('not a git repo'); return out; }
+  out.kind = branchScoped ? 'branch' : (g.gitDir !== g.commonDir ? 'worktree' : 'clone');
+  if (out.kind === 'clone') { out.base = await cleanupIsBaseCheckout(rootDir); if (out.base) return out; }   // never a candidate
+  const current = gitBranchOf(rootDir);
+  out.branch = branchScoped ? String(branch || '') : current;
+  if (!out.branch || CLEANUP_BASE_BRANCHES.has(out.branch)) return out;   // a base checkout: never a cleanup candidate
+  out.checkedOut = current === out.branch;
+  const tip = await gitRun(rootDir, ['rev-parse', out.branch], 15000);
+  out.tip = tip.ok ? tip.out : '';
+  const when = await gitRun(rootDir, ['log', '-1', '--format=%ct', out.branch], 15000);
+  out.tipDate = when.ok ? (parseInt(when.out, 10) || 0) * 1000 : 0;
+  // Work at risk. A branch project's working tree belongs to its base project, so its
+  // uncommitted changes only count when this branch is the one checked out there.
+  if (out.kind !== 'branch' || out.checkedOut) {
+    out.dirty = await cleanupDirtyCount(rootDir);   // -1 = couldn't tell → treated as at risk
+  }
+  out.unpushed = gitCount(await gitRun(rootDir, ['rev-list', '--count', out.branch, '--not', '--remotes'], 30000));
+  if (out.unpushed == null) out.unpushed = -1;
+  if (out.kind === 'clone') out.stashes = (await gitRun(rootDir, ['stash', 'list'], 15000)).out.split('\n').filter(Boolean).length;
+  for (const inst of projectServers.values()) if (inst.projectId === id && inst.proc && inst.status !== 'stopped' && inst.status !== 'error') out.running.push(inst.name || 'a server');
+  const pr = await cleanupPrFor(rootDir, out.branch);
+  out.prKnown = pr.known; out.pr = pr.pr;
+  return out;
+}
+// What stops a delete, in words. Commits missing from every remote are fine when the
+// branch tip is the PR's own head (GitHub keeps it with the PR, even after the head
+// branch is deleted on merge).
+function cleanupBlockers(s) {
+  const b = [];
+  if (s.dirty < 0) b.push("couldn't check for uncommitted changes");
+  else if (s.dirty > 0) b.push(`${s.dirty} uncommitted change${s.dirty === 1 ? '' : 's'}`);
+  if (s.unpushed !== 0 && !(s.pr && s.tip && s.pr.headRefOid === s.tip)) b.push(s.unpushed < 0 ? "couldn't check for unpushed commits" : `${s.unpushed} commit${s.unpushed === 1 ? '' : 's'} not on GitHub`);
+  if (s.stashes > 0) b.push(`${s.stashes} stash${s.stashes === 1 ? '' : 'es'}`);
+  if (s.running.length) b.push(`${s.running.join(', ')} running`);
+  if (s.kind === 'branch' && s.checkedOut) b.push('its branch is checked out in the base project');
+  return b;
+}
+ipcMain.handle(IPC.PROJECT_CLEANUP_STATUS, async (_, { projects } = {}) => {
+  const res = [];
+  for (const p of (projects || []).slice(0, 60)) {   // one at a time: each runs git + gh
+    try { const s = await cleanupInspect(p); s.blockers = cleanupBlockers(s); res.push(s); }
+    catch (e) { res.push({ id: p.id, error: e.message }); }
+  }
+  return res;
+});
+// A folder that's safe to delete: absolute, not a drive root, the home folder or an
+// ancestor of it, Gamut's own folder, or the folder of / around another project.
+function cleanupFolderRefusal(dir, keepDirs) {
+  const norm = (p) => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+  const d = norm(dir);
+  if (!path.isAbsolute(dir) || d.split(/[\\/]/).filter(Boolean).length < 2) return 'that folder is too close to the drive root';
+  const inside = (a, b) => a === b || a.startsWith(b + path.sep.toLowerCase()) || a.startsWith(b + '/');
+  for (const k of [require('os').homedir(), app.getPath('userData'), __dirname]) if (inside(norm(k), d)) return 'that folder holds your home folder or Gamut itself';
+  for (const k of (keepDirs || [])) { const n = norm(k); if (n && (inside(n, d) || inside(d, n))) return 'another project lives in or around that folder'; }
+  if (!fs.existsSync(path.join(dir, '.git'))) return "that folder isn't a git repo";
+  return '';
+}
+ipcMain.handle(IPC.PROJECT_CLEANUP_DELETE, async (_, { project, keepDirs } = {}) => {
+  try {
+    if (!project || !project.id) return { ok: false, error: 'no project' };
+    const s = await cleanupInspect(project);   // check again: things change while a prompt waits
+    if (!s.exists) return { ok: true, removed: 'missing' };   // already gone → just forget it
+    if (s.base) return { ok: false, error: 'Not deleted: it’s ' + s.base + '.' };
+    const why = cleanupBlockers(s);
+    if (why.length) return { ok: false, error: 'Not deleted: ' + why.join(', ') + '.' };
+    if (!s.pr || (s.pr.state !== 'MERGED' && s.pr.state !== 'CLOSED')) return { ok: false, error: "Not deleted: its PR isn't merged or closed." };
+    const root = project.rootDir;
+    if (s.kind === 'branch') {
+      const r = await gitRun(root, ['branch', '-D', s.branch], 30000);
+      if (!r.ok) return { ok: false, error: 'Deleting the branch failed: ' + gitErrText(r) };
+      viewLog(`cleanup: deleted branch ${s.branch} in ${root} (PR #${s.pr.number} ${s.pr.state})`);
+      return { ok: true, removed: 'branch' };
+    }
+    const refusal = cleanupFolderRefusal(root, keepDirs);
+    if (refusal) return { ok: false, error: 'Not deleted: ' + refusal + '.' };
+    if (s.kind === 'worktree') {
+      const main = path.dirname(gitDirs(root).commonDir);
+      const r = await gitRun(main, ['worktree', 'remove', '--force', root], 120000);
+      if (!r.ok && fs.existsSync(root)) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+      await gitRun(main, ['worktree', 'prune'], 30000);
+      await gitRun(main, ['branch', '-D', s.branch], 30000);   // best effort: the PR has the work
+    } else {
+      await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
+    if (fs.existsSync(root)) return { ok: false, error: 'Some files couldn’t be deleted (a program may still have them open). Close it and try again.' };
+    viewLog(`cleanup: deleted ${s.kind} ${root} (${s.branch}, PR #${s.pr.number} ${s.pr.state})`);
+    return { ok: true, removed: s.kind };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
 ipcMain.handle(IPC.PROJECT_EXPORT, async (_, { dir } = {}) => {
   if (!dir) return { ok: false, error: 'no dir' };
   try {

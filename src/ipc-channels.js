@@ -118,6 +118,8 @@ const IPC = Object.freeze({
   PROJECT_IMPORT_APPLY: 'project-import-apply',// clone-from-remote / scaffold a bundle into a folder
   PROJECT_IMPORT_READ: 'project-import-read',  // parse a .cathode bundle from a given path (file-association open)
   OPEN_BUNDLE_FILE: 'open-bundle-file',        // main → renderer: a .cathode file was opened via the OS (double-click)
+  PROJECT_CLEANUP_STATUS: 'project-cleanup-status',   // renderer → main: PR state + what's at risk, per disposable project
+  PROJECT_CLEANUP_DELETE: 'project-cleanup-delete',   // renderer → main: delete a finished project's folder (or branch) for good
   PROJECT_CREATE: 'project-create',            // create a brand-new project folder (mkdir + git init + manifest)
   CHECK_CLAUDE_AUTH: 'check-claude-auth',
   CHECK_MODEL: 'check-model',
