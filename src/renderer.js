@@ -14310,50 +14310,57 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     }
 
     // The active (selected) project — expanded server table (or Add-server form).
-    // Small inline text prompt (Electron blocks window.prompt). Resolves to the
-    // trimmed value or null. Styled like the classify card.
-    // Name prompt for a new project. A real modal (.modal-backdrop) rather than an
-    // anchored card, so it dims the app and parks the native views like every other
-    // modal — the folder picker opens straight after it.
-    function promptText(question, placeholder, okLabel) {
+    // Name prompt for a new project. Not a modal: it drops down from the top of the chat
+    // column like Gamut's other prompts (mountDropPrompt), so the Browser, Loops and
+    // Storybook panels (native views above all HTML) can never cover it. Resolves to the
+    // trimmed name, or null if cancelled. One at a time: asking again focuses the open one.
+    let namePromptCard = null;
+    function promptText(question, placeholder, okLabel, desc) {
+      if (namePromptCard) { namePromptCard.querySelector('.pc-input')?.focus(); return Promise.resolve(null); }
+      // A collapsed panel showing only the Browser hides the chat column — bring it back.
+      if (panelCollapsed && activePane === 'browser') setSinglePane(null);
       return new Promise((resolve) => {
-        const modal = document.getElementById('new-project-modal');
-        const input = document.getElementById('new-project-input');
-        if (!modal || !input) { resolve(null); return; }
-        modal.querySelector('.modal-title').textContent = question;
-        document.getElementById('new-project-confirm').textContent = okLabel || 'OK';
-        input.placeholder = placeholder || '';
-        input.value = '';
-        // Every listener is torn down together, whichever way the prompt closes —
-        // otherwise cancelling with Escape would leave the button handlers attached
-        // and they'd stack up across opens.
-        const bound = [];
-        const on = (el, ev, fn) => { if (!el) return; el.addEventListener(ev, fn); bound.push([el, ev, fn]); };
+        const card = document.createElement('div');
+        card.className = 'pc-prompt np-prompt';
+        card.setAttribute('role', 'dialog');
+        card.setAttribute('aria-label', question);
+        const title = document.createElement('div'); title.className = 'np-title'; title.textContent = question;
+        const input = document.createElement('input');
+        input.className = 'pc-input'; input.placeholder = placeholder || '';
+        input.spellcheck = false; input.autocomplete = 'off';
+        const acts = document.createElement('div'); acts.className = 'pc-acts';
+        const cancel = document.createElement('button'); cancel.className = 'modal-btn-cancel'; cancel.type = 'button'; cancel.textContent = 'Cancel';
+        const ok = document.createElement('button'); ok.className = 'modal-btn-confirm'; ok.type = 'button'; ok.textContent = okLabel || 'OK';
+        acts.append(cancel, ok);
+        card.append(title);
+        if (desc) { const d = document.createElement('div'); d.className = 'pc-text np-desc'; d.innerHTML = desc; card.append(d); }
+        card.append(input, acts);
         let done = false;
         const finish = (v) => {
           if (done) return; done = true;
-          modal.classList.remove('open');
-          for (const [el, ev, fn] of bound) el.removeEventListener(ev, fn);
+          card.remove(); namePromptCard = null;
           resolve(v);
         };
-        const take = () => finish(input.value.trim() || null);
-        on(modal, 'mousedown', (e) => { if (e.target === modal) finish(null); });   // click-away cancels
-        on(input, 'keydown', (e) => {
+        const take = () => { const v = input.value.trim(); if (!v) { input.focus(); return; } finish(v); };
+        input.addEventListener('keydown', (e) => {
           e.stopPropagation();
           if (e.key === 'Enter') { e.preventDefault(); take(); }
           else if (e.key === 'Escape') { e.preventDefault(); finish(null); }
         });
-        on(document.getElementById('new-project-confirm'), 'click', take);
-        on(document.getElementById('new-project-cancel'), 'click', () => finish(null));
-        on(document.getElementById('new-project-close'), 'click', () => finish(null));
-        modal.classList.add('open');
+        ok.addEventListener('click', take);
+        cancel.addEventListener('click', () => finish(null));
+        namePromptCard = card;
+        mountDropPrompt(card);
         setTimeout(() => input.focus(), 0);
       });
     }
 
     // Create New Project — a blank-slate folder (mkdir + git init + manifest), activated.
     async function createNewProject() {
-      const name = await promptText('Name your new project', 'e.g. my-app', 'Create');
+      // From Mission Control (a modal over everything): close it, so the prompt in the chat column shows.
+      if (mcModal?.classList.contains('open')) mc.close();
+      const name = await promptText('Name your new project', 'e.g. my-app', 'Create',
+        'Gamut Toolbox creates the folder, runs <code>git init</code> and writes its manifest. You’ll pick where it lives next.');
       if (!name) return;
       const parent = await ipcRenderer.invoke(IPC.SHOW_FOLDER_DIALOG);
       if (!parent) return;

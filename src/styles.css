@@ -949,12 +949,17 @@ html, body {
 /* Project classification prompt (Phase 3) — app-owned, anchored bottom-center. */
 .pc-prompt { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 3000; max-width: 540px; display: flex; flex-direction: column; gap: 12px; background: var(--spec-header-bg); border: 1px solid var(--spec-structural); border-radius: 12px; padding: 16px 18px; box-shadow: 0 10px 34px rgba(0,0,0,0.55); }
 /* In the chat column: slides down from its top edge, over the pinned user message. */
-.pc-prompt.pc-drop { position: absolute; top: 8px; left: 10px; right: 10px; bottom: auto; transform: none; max-width: none; z-index: 30;
+/* right: 54px clears the vertical #tool-rail over the column's right edge (as .acp-perm-stack does) */
+.pc-prompt.pc-drop { position: absolute; top: 8px; left: 10px; right: 54px; bottom: auto; transform: none; max-width: none; z-index: 30;
   animation: pc-drop-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes pc-drop-in { from { transform: translateY(-110%); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pc-prompt.pc-drop { animation: none; } }
 .pc-text { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; color: var(--spec-text); word-break: break-word; }
 .pc-acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+/* New project name prompt — a .pc-drop card in the chat column (was a modal) */
+.np-prompt .np-title { font-family: var(--font-title); font-stretch: 112.5%; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--spec-text); }
+.np-prompt .np-desc { color: var(--spec-text-dim); font-size: 12px; }
+.np-prompt .np-desc code { color: var(--spec-text); }
 /* Chat-first new project: "your app is running — open it?" card (inline in the chat, or floating as a .pc-prompt) */
 .cf-offer .cf-acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .cf-offer.pc-prompt .cf-acts { justify-content: flex-end; margin-top: 0; }
