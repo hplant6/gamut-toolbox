@@ -3327,6 +3327,7 @@ window.__voiceMode = require('./voice/voice-mode').init({
   sendText: (text) => { uiTextarea.value = text; sendUiMessage(); },
   interrupt: () => interruptActiveSession(),
   soundsOn: () => Notif.isOn(),   // the same switch as the chat's alert sounds
+  addCued: (text, category, s) => window.__cuedAdd?.(text, category, s),   // "remind me to …" → Cued
   answerPermission: (s, approve) => {
     const card = s.permStackEl && s.permStackEl.querySelector('.acp-permission:not(.leaving)');
     card?.querySelector(approve ? '.acp-perm-allow' : '.acp-perm-deny')?.click();
@@ -6922,6 +6923,9 @@ function paintLoopsPill() {
 // the Companion's PC agent, src/cued-sync.js) and sends every change here; edits go back as
 // changes. Work / Personal like the phone; the segment's count is what's still cued in both.
 (function initCued() {
+  const { createMic } = require('./voice/mic');
+  const { createSfx } = require('./voice/sfx');
+  const { parseCue } = require('./voice/cue-intent');
   const btn = document.getElementById('btn-cued');
   const panel = document.getElementById('cued-panel');
   if (!btn || !panel) return;
@@ -6978,15 +6982,82 @@ function paintLoopsPill() {
     return rest ? (it.title.endsWith('…') ? '…' + rest : rest) : '';
   }
 
-  document.getElementById('cued-add').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const raw = input.value;
-    if (!raw.trim()) return;
+  function addItem(raw, category, folder = null) {
+    if (!String(raw || '').trim()) return null;
     const { title, notes } = split(raw);
     const minOrder = items.reduce((m, it) => Math.min(m, it.order ?? 0), 1);
-    change({ id: crypto.randomUUID(), title, notes, category: cat, status: 'cued', order: minOrder - 1 });
-    input.value = '';
+    const it = { id: crypto.randomUUID(), title, notes, category, status: 'cued', order: minOrder - 1,
+      ...(category === 'work' && folder ? { folder } : {}) };
+    items = [...items, it];   // shown at once; main's update follows
+    render();
+    change(it);
+    return it;
+  }
+  // Voice chat: "remind me to …" / "add … to my to-do list". No list named → Work (in the chat's
+  // project) when the chat has one, else Personal.
+  window.__cuedAdd = (text, category, s) => {
+    const dir = s ? (s.cwd || sessionDir(s.id) || '') : '';
+    const c = category || (dir ? 'work' : 'personal');
+    return addItem(text, c, dir);
+  };
+
+  document.getElementById('cued-add').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (addItem(input.value, cat)) input.value = '';
   });
+
+  // The mic: say it, and it's cued in the list on screen (or the one you name — "remind me to …"
+  // is Personal). Ends when you stop talking; click again to finish now, Esc to cancel.
+  const micBtn = document.getElementById('cued-mic');
+  let cmic = null, micState = 'idle';
+  const basePlaceholder = () => (cat === 'work' ? 'Cue an idea to build…' : 'Cue a reminder…');
+  function setMic(s, note) {
+    micState = s;
+    micBtn.classList.toggle('listening', s === 'listening');
+    micBtn.classList.toggle('busy', s === 'transcribing');
+    input.placeholder = note || (s === 'listening' ? 'Listening… click the mic when you’re done'
+      : s === 'transcribing' ? 'Getting that down…' : basePlaceholder());
+    if (s === 'idle') micBtn.style.removeProperty('--cued-lvl');
+  }
+  function closeMic() { try { cmic && cmic.close(); } catch (_) {} cmic = null; }
+  micBtn.addEventListener('click', async () => {
+    if (micState === 'listening') { cmic && cmic.finishNow(); return; }
+    if (micState !== 'idle') return;
+    try {
+      cmic = createMic({ onLevel: (l) => micBtn.style.setProperty('--cued-lvl', Math.min(1, l * 2.5).toFixed(2)) });
+      await cmic.open();
+    } catch (e) {
+      closeMic();
+      setMic('idle', 'Couldn’t open the microphone');
+      setTimeout(() => { if (micState === 'idle') setMic('idle'); }, 3000);
+      return;
+    }
+    setMic('listening');
+    const samples = await cmic.listen();
+    if (!samples) { closeMic(); setMic('idle'); return; }
+    setMic('transcribing');
+    closeMic();
+    let text = '';
+    try {
+      const r = await ipcRenderer.invoke(IPC.VOICE_TRANSCRIBE, { samples: samples.buffer, sampleRate: 16000 });
+      if (r && r.error) throw new Error(r.error);
+      text = String((r && r.text) || '').trim();
+    } catch (e) {
+      setMic('idle', 'Couldn’t transcribe that: ' + (e.message || e));
+      setTimeout(() => { if (micState === 'idle') setMic('idle'); }, 4000);
+      return;
+    }
+    setMic('idle');
+    if (!text) return;
+    const cue = parseCue(text);
+    const it = cue ? addItem(cue.text, cue.category || cat) : addItem(text, cat);
+    if (it && it.category !== cat) setCat(it.category);   // show where it went
+    cuedSfx.play('cued');
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && micState === 'listening') { cmic && cmic.cancel(); }
+  });
+  const cuedSfx = createSfx({ enabled: () => Notif.isOn(), volume: () => (window.__voice?.volume ? window.__voice.volume() : 1) });
 
   const when = (t) => {
     if (!t) return '';
@@ -7068,7 +7139,7 @@ function paintLoopsPill() {
       const n = items.filter(it => (it.category || 'personal') === c && it.status !== 'done').length;
       b.querySelector('.cued-n').textContent = n ? String(n) : '';
     });
-    input.placeholder = cat === 'work' ? 'Cue an idea to build…' : 'Cue a reminder…';
+    if (micState === 'idle') input.placeholder = basePlaceholder();
     statusEl.textContent = status === 'live' ? '' : status === 'offline' ? 'Offline — edits sync when back'
       : status === 'nolink' ? 'Companion agent not running' : 'Connecting…';
     statusEl.className = 'cued-status ' + status;

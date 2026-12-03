@@ -9,6 +9,7 @@ const SOUNDS = {
   approved:  { file: 'approved.m4a',   vol: 0.5 },   // you said yes to an approval
   denied:    { file: 'denied.m4a',     vol: 0.45 },  // you said no — also Clear (it's a backspace)
   stopped:   { file: 'stopped.m4a',    vol: 0.4 },   // Stop went through (long reverb tail: quieter)
+  cued:      { file: 'cued.m4a',       vol: 0.4 },   // something went on the Cued list
 };
 
 function createSfx({ enabled = () => true, volume = () => 1 } = {}) {

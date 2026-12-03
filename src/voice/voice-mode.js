@@ -21,6 +21,7 @@ const { VOICES } = require('./voices');
 const { createSfx } = require('./sfx');
 const { createMic } = require('./mic');
 const { createConversation } = require('./conversation');
+const { parseCue } = require('./cue-intent');
 const { createWave } = require('./wave');
 
 const ICON = {
@@ -79,7 +80,7 @@ const LABEL = {
   failed: 'Problem',
 };
 
-function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission, soundsOn = () => true }) {
+function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission, soundsOn = () => true, addCued = null }) {
   const area = document.getElementById('ui-input-area');
   const panel = document.getElementById('voice-panel');
   const btn = document.getElementById('btn-voice-mode');
@@ -132,6 +133,16 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     interrupt: stopAgent,
     answerPermission: (approve) => { sfx.play(approve ? 'approved' : 'denied'); const s = getSession(); if (s) answerPermission(s, approve); },
     manualSend: manual,
+    // "remind me to …" / "add … to my to-do list" → Cued instead of the chat
+    intercept: (text) => {
+      const cue = addCued && parseCue(text);
+      if (!cue) return null;
+      const item = addCued(cue.text, cue.category, getSession());
+      if (!item) return null;
+      sfx.play('cued');
+      showHeard(text); setTimeout(() => showHeard(''), 1500);
+      return `Cued for ${item.category === 'work' ? 'work' : 'later'}: ${item.title}.`;
+    },
     onPhase: (p) => paint(p),
   });
 

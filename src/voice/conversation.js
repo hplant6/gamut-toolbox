@@ -32,6 +32,7 @@ function createConversation(deps) {
     interrupt,           // () → void   (stop the agent)
     answerPermission,    // (approve: boolean) → void
     manualSend = () => true,   // () → boolean: tap to send instead of sending on a pause
+    intercept = () => null,    // (text) → what to say back if it was handled here (not sent), else null
     onPhase = () => {},  // ({ phase, heard, error, live })
   } = deps;
 
@@ -100,6 +101,18 @@ function createConversation(deps) {
         if (!text) continue;
         if (phase === 'asking' && pendingAsk) { onAnswer(text); continue; }
         if (phase === 'listening') {
+          let handled = null;
+          try { handled = intercept(text); } catch (_) { handled = null; }
+          if (handled) {
+            // e.g. "remind me to …" went to Cued: say so, and keep listening (nothing for the chat)
+            heard = '';
+            mic.cancel();
+            set('speaking', { heard: '', live: true });
+            try { await speak(handled); } catch (_) {}
+            if (myRun !== run) return;
+            set('listening', { heard: '', live: true });
+            continue;
+          }
           heard = text;
           send(text);
           heard = '';

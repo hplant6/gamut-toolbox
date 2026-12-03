@@ -6470,3 +6470,17 @@ button.cued-done-head::before { content: '▸ '; }
 button.cued-done-head.open::before { content: '▾ '; }
 button.cued-done-head:hover { color: var(--spec-text-dim); background: transparent; }
 .cued-empty { padding: 24px 12px; font-family: var(--font-mono); font-size: 11px; color: var(--spec-text-faint); line-height: 1.6; }
+button.cued-mic {
+  flex: 0 0 34px; width: 34px; height: 34px; min-width: 0; padding: 0;
+  display: grid; place-items: center;
+  background: var(--spec-input-bg); color: var(--spec-text-dim);
+  border: 1px solid var(--border); border-radius: var(--radius-md); cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, box-shadow 0.08s;
+}
+button.cued-mic:hover { color: var(--spec-accent); border-color: var(--accent-border); background: var(--spec-input-bg); }
+button.cued-mic.listening {
+  color: var(--text-on-accent); background: var(--spec-accent); border-color: var(--spec-accent);
+  box-shadow: 0 0 0 calc(var(--cued-lvl, 0) * 6px) var(--accent-dim);   /* swells with your voice */
+}
+button.cued-mic.busy { color: var(--spec-accent); border-color: var(--accent-border); animation: cued-mic-busy 1s ease-in-out infinite; }
+@keyframes cued-mic-busy { 50% { opacity: 0.45; } }
