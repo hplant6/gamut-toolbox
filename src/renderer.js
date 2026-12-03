@@ -4065,10 +4065,35 @@ function appendLinkified(container, plain) {
       if (panelCollapsed && activePane === 'chat') userSetPane(null);   // user opened it → also ends a chat-first project's chat-only mode
     });
     container.appendChild(a);
+    container.appendChild(linkCopyButton(url));
     if (trail) container.appendChild(document.createTextNode(trail));
     last = m.index + m[0].length;
   }
   if (last < plain.length) container.appendChild(document.createTextNode(plain.slice(last)));
+}
+// A copy button right after each chat link — clicking the link opens it in the Browser,
+// so copying it needs its own control (right-click → Copy Link was too hidden).
+const LINK_COPY_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>';
+const LINK_COPIED_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>';
+function linkCopyButton(url) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'acp-link-copy';
+  b.innerHTML = LINK_COPY_ICON;
+  b.title = 'Copy link';
+  b.setAttribute('aria-label', 'Copy link ' + url);
+  let t = 0;
+  b.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();                            // not the bubble's copy-on-click
+    const ok = await copyText(url);
+    clearTimeout(t);
+    b.classList.toggle('copied', ok);
+    b.innerHTML = ok ? LINK_COPIED_ICON : LINK_COPY_ICON;
+    b.title = ok ? 'Copied' : 'Copy failed — try again';
+    t = setTimeout(() => { b.classList.remove('copied'); b.innerHTML = LINK_COPY_ICON; b.title = 'Copy link'; }, 1500);
+  });
+  return b;
 }
 // Append escaped text with `inline code` spans as child nodes (parent is pre-wrap).
 function appendInline(container, plain) {
