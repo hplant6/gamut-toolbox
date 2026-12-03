@@ -263,6 +263,7 @@ function sweepOrphanViews(tag) {
 // Panel diagnostics → <userData>/view-debug.log (orphans removed, reposition errors, a
 // Browser page that closed itself). Async, capped at ~256 KB.
 let lastBrowserUrlForLog = '';
+let prevBrowserUrlForLog = '';   // the Browser page before the current one (where a rebuild returns to)
 function viewLog(line) {
   try {
     const fp = path.join(app.getPath('userData'), 'view-debug.log');
@@ -553,89 +554,33 @@ function localModelTags() {
 ipcMain.handle(IPC.LOCAL_MODELS, () => localModelTags());
 
 // ── Window setup ──────────────────────────────────────────────────
-function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1600,
-    height: 900,
-    minWidth: 800,
-    minHeight: 600,
-    backgroundColor: '#1a1a1a',
-    icon: path.join(__dirname, 'icon.png'),   // window/taskbar icon (dev + packaged)
-    titleBarStyle: 'hidden',   // Windows: custom HTML controls (#window-controls); macOS: native traffic lights show through
-    // macOS keeps the native traffic lights with titleBarStyle:'hidden' — inset them into the 46px app-bar.
-    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 16, y: 18 } } : {}),
-    // nodeIntegration required: renderer uses ipcRenderer and node-pty directly
-    webPreferences: { nodeIntegration: true, contextIsolation: false },
-  });
-
-  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
-
-  // The main window runs with nodeIntegration — never let it navigate to, or open,
-  // remote content (that would run with full Node access). Keep it on the local
-  // app; route any external link to the OS browser instead.
-  mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('file://')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url).catch(() => {}); }
-  });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url).catch(() => {});
-    return { action: 'deny' };
-  });
-
-  // Keep the custom maximize/restore icon in sync with the real window state.
-  const sendMaxState = () => uiSend(IPC.WINDOW_MAXIMIZED_STATE, mainWindow.isMaximized());
-  mainWindow.on('maximize', sendMaxState);
-  mainWindow.on('unmaximize', sendMaxState);
-
-  // Warn before quitting while Gamut Toolbox is hosting a live Storybook / dev server —
-  // otherwise closing the window silently kills them (before-quit tears them down).
-  // Only guards processes Gamut Toolbox owns; anything the user launched in an external
-  // terminal keeps running regardless, so we say so. Per-window flag lets the
-  // confirmed close (and a mac window recreate) go through cleanly.
-  let quitConfirmed = false;
-  mainWindow.on('close', (e) => {
-    if (quitConfirmed) return;
-    const sb  = [...sbServers.values()].filter(s => s.managed && (s.status === 'ready' || s.status === 'starting')).length;
-    const srv = [...projectServers.values()].filter(s => s.proc && s.status !== 'stopped' && s.status !== 'error').length;
-    if (!sb && !srv) return;   // nothing running under Gamut Toolbox → close normally
-    e.preventDefault();
-    const parts = [];
-    if (sb)  parts.push(sb === 1 ? 'Storybook' : sb + ' Storybooks');
-    if (srv) parts.push(srv === 1 ? 'a dev server' : srv + ' dev servers');
-    const running = parts.join(' and ');
-    dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      buttons: ['Cancel', 'Quit anyway'],
-      defaultId: 0, cancelId: 0,
-      title: 'Gamut Toolbox',
-      message: `${running} still running`,
-      detail: `Quitting Gamut Toolbox will stop ${sb && srv ? 'them' : 'it'}. Anything you started in an external terminal keeps running.`,
-    }).then(({ response }) => {
-      if (response === 1) { quitConfirmed = true; mainWindow.close(); }
-    }).catch(() => {});
-  });
-
+// The Browser panel's page. Built at launch, and again by recoverBrowserView if a page
+// destroys it. `index` keeps a rebuilt view at the old view's place in the stacking order.
+function createBrowserView(url, index = -1) {
   browserView = new WebContentsView({
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
+    // The preload makes window.close() a no-op before any page script runs (see below).
+    webPreferences: { contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, 'src', 'browser-preload.js') },
   });
-  mainWindow.contentView.addChildView(browserView);
+  if (index >= 0) mainWindow.contentView.addChildView(browserView, index);
+  else mainWindow.contentView.addChildView(browserView);
   // Square the native browser view so its top edge meets the tab bar without a corner
   // notch. (setBorderRadius is uniform, so a square view reads as full-bleed in every view.)
   // Guarded so an older build just stays square instead of throwing.
   if (typeof browserView.setBorderRadius === 'function') browserView.setBorderRadius(0);
   attachConsoleCapture();
-  browserView.webContents.loadURL(loadLastURL()).catch(() => {});
+  browserView.webContents.loadURL(url).catch(() => {});
   // A page may close itself (window.close() is allowed with one history entry), and in a
-  // WebContentsView that destroys the Browser for good — sign-in callback pages do it
-  // when promoted here from their pop-up. Every panel switch then threw on the dead view,
-  // so Loops / Storybook were never moved and stayed stuck on screen. The Browser panel
-  // isn't a pop-up: make close() a no-op in every page it loads.
+  // WebContentsView that destroys the Browser's page for good — sign-in callback pages
+  // (Notion's Google pop-up flow) do it. The preload blocks that before page scripts run;
+  // if a page still gets the view destroyed, build a fresh Browser rather than leave a
+  // dead one that ignores the address bar.
   {
-    const wc = browserView.webContents;
-    wc.on('dom-ready', () => {
-      wc.executeJavaScript('window.close = () => console.warn("[Gamut] window.close() ignored: this page is the Browser panel"); void 0', true).catch(() => {});
+    const view = browserView, wc = view.webContents;
+    wc.once('destroyed', () => {
+      viewLog('browser page destroyed (closed itself?) — url ' + lastBrowserUrlForLog);
+      setImmediate(() => recoverBrowserView(view));
     });
-    wc.once('destroyed', () => viewLog('browser page destroyed (closed itself?) — url ' + lastBrowserUrlForLog));
-    wc.on('did-navigate', (_, u) => { lastBrowserUrlForLog = u; });
+    wc.on('did-navigate', (_, u) => { if (u !== lastBrowserUrlForLog) { prevBrowserUrlForLog = lastBrowserUrlForLog; lastBrowserUrlForLog = u; } });
   }
   // Style the Browser page's scrollbar to match the app — shade 7 track + arrow buttons, shade 3 thumb (the grab handle)
   const WF_SCROLLBAR_CSS = [
@@ -731,6 +676,97 @@ function createWindow() {
     Menu.buildFromTemplate(tpl).popup({ window: mainWindow });
   });
 
+  attachShortcutHandler(browserView.webContents);
+}
+
+// A destroyed Browser page: drop the dead view and build a new one in its place. It opens
+// the page before the one that closed itself (that one would just close again). Twice
+// within 10s → open a blank page instead, so a page that keeps closing can't loop.
+let lastBrowserRecovery = 0;
+let appQuitting = false;
+app.on('before-quit', () => { appQuitting = true; });
+function recoverBrowserView(deadView) {
+  if (appQuitting || !mainWindow || mainWindow.isDestroyed() || browserView !== deadView) return;
+  let index = -1;
+  try { index = mainWindow.contentView.children.indexOf(deadView); mainWindow.contentView.removeChildView(deadView); } catch (_) {}
+  if (devToolsView) {
+    try { mainWindow.contentView.removeChildView(devToolsView); freeView(devToolsView); } catch (_) {}
+    devToolsView = null; devToolsOpen = false; devToolsWidth = 0;
+    uiSend(IPC.DEVTOOLS_CLOSED);
+  }
+  resetCDP();
+  const now = Date.now();
+  const looping = now - lastBrowserRecovery < 10000;
+  lastBrowserRecovery = now;
+  const url = (!looping && prevBrowserUrlForLog) || 'about:blank';
+  viewLog(`browser rebuilt → ${url}`);
+  createBrowserView(url, index);
+  repositionAll();
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1600,
+    height: 900,
+    minWidth: 800,
+    minHeight: 600,
+    backgroundColor: '#1a1a1a',
+    icon: path.join(__dirname, 'icon.png'),   // window/taskbar icon (dev + packaged)
+    titleBarStyle: 'hidden',   // Windows: custom HTML controls (#window-controls); macOS: native traffic lights show through
+    // macOS keeps the native traffic lights with titleBarStyle:'hidden' — inset them into the 46px app-bar.
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 16, y: 18 } } : {}),
+    // nodeIntegration required: renderer uses ipcRenderer and node-pty directly
+    webPreferences: { nodeIntegration: true, contextIsolation: false },
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  // The main window runs with nodeIntegration — never let it navigate to, or open,
+  // remote content (that would run with full Node access). Keep it on the local
+  // app; route any external link to the OS browser instead.
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url).catch(() => {}); }
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+
+  // Keep the custom maximize/restore icon in sync with the real window state.
+  const sendMaxState = () => uiSend(IPC.WINDOW_MAXIMIZED_STATE, mainWindow.isMaximized());
+  mainWindow.on('maximize', sendMaxState);
+  mainWindow.on('unmaximize', sendMaxState);
+
+  // Warn before quitting while Gamut Toolbox is hosting a live Storybook / dev server —
+  // otherwise closing the window silently kills them (before-quit tears them down).
+  // Only guards processes Gamut Toolbox owns; anything the user launched in an external
+  // terminal keeps running regardless, so we say so. Per-window flag lets the
+  // confirmed close (and a mac window recreate) go through cleanly.
+  let quitConfirmed = false;
+  mainWindow.on('close', (e) => {
+    if (quitConfirmed) return;
+    const sb  = [...sbServers.values()].filter(s => s.managed && (s.status === 'ready' || s.status === 'starting')).length;
+    const srv = [...projectServers.values()].filter(s => s.proc && s.status !== 'stopped' && s.status !== 'error').length;
+    if (!sb && !srv) return;   // nothing running under Gamut Toolbox → close normally
+    e.preventDefault();
+    const parts = [];
+    if (sb)  parts.push(sb === 1 ? 'Storybook' : sb + ' Storybooks');
+    if (srv) parts.push(srv === 1 ? 'a dev server' : srv + ' dev servers');
+    const running = parts.join(' and ');
+    dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Quit anyway'],
+      defaultId: 0, cancelId: 0,
+      title: 'Gamut Toolbox',
+      message: `${running} still running`,
+      detail: `Quitting Gamut Toolbox will stop ${sb && srv ? 'them' : 'it'}. Anything you started in an external terminal keeps running.`,
+    }).then(({ response }) => {
+      if (response === 1) { quitConfirmed = true; mainWindow.close(); }
+    }).catch(() => {});
+  });
+
+  createBrowserView(loadLastURL());
+
   // ── Context menu: main renderer (address bar, inputs, terminal) ───
   mainWindow.webContents.on('context-menu', (_, p) => {
     const tpl = [];
@@ -757,7 +793,6 @@ function createWindow() {
 
   // ── Keyboard shortcuts (fires for whichever view has focus) ─────────
   attachShortcutHandler(mainWindow.webContents);
-  attachShortcutHandler(browserView.webContents);
 
   mainWindow.on('resize', () => {
     repositionAll();
