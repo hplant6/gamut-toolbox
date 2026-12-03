@@ -207,6 +207,8 @@ const IPC = Object.freeze({
   CUED_CHANGE: 'cued-change',           // renderer → main (invoke): edits [{ id, …fields } | { id, deleted }] → items
   CUED_UPDATE: 'cued-update',           // main → renderer: { items, status } after any change, here or elsewhere
   CUED_POKE: 'cued-poke',               // renderer → main: retry now (panel opened)
+  CUED_BUILD: 'cued-build',             // renderer → main (invoke): { id, project, prompt } → { ok, error } — Build now
+  CUED_OPEN: 'cued-open',               // renderer → main (invoke): { session } → { ok, error } — show the chat building it
   STATES_FORCE: 'states-force',
   STATES_CLEAR: 'states-clear',
   PICK_START: 'pick-start',

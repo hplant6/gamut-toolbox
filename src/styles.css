@@ -6484,3 +6484,16 @@ button.cued-mic.listening {
 }
 button.cued-mic.busy { color: var(--spec-accent); border-color: var(--accent-border); animation: cued-mic-busy 1s ease-in-out infinite; }
 @keyframes cued-mic-busy { 50% { opacity: 0.45; } }
+button.cued-act {
+  flex-shrink: 0; align-self: center; width: auto; height: 26px; padding: 0 10px; min-width: 0;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: transparent; color: var(--spec-text-dim);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-family: var(--font-title); font-stretch: 112.5%; font-size: 9px; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+  opacity: 0; transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+}
+.cued-row:hover button.cued-act, button.cued-act:focus-visible, button.cued-act.busy, .cued-row.building button.cued-act { opacity: 1; }
+button.cued-act:hover { color: var(--spec-accent); border-color: var(--accent-border); background: transparent; }
+button.cued-act.busy { color: var(--spec-accent); animation: cued-mic-busy 1s ease-in-out infinite; }
+button.cued-e-build { color: var(--spec-accent); border-color: var(--accent-border); }

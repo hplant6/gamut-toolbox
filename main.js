@@ -4130,12 +4130,12 @@ ipcMain.on(IPC.COMPANION_STARTED, (_, { token, id, error } = {}) => {
   const done = companionStarts.get(token);
   if (done) { companionStarts.delete(token); done({ id, error }); }
 });
-async function companionStart({ project, prompt }) {
+async function companionStart({ project, prompt, show = false }) {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "Gamut's window isn't open." };
   const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const opened = await new Promise(resolve => {
     companionStarts.set(token, resolve);
-    uiSend(IPC.COMPANION_START, { token, project });
+    uiSend(IPC.COMPANION_START, { token, project, show });
     setTimeout(() => { if (companionStarts.delete(token)) resolve({ error: "Gamut didn't open the chat." }); }, 10000);
   });
   if (opened.id == null) return { ok: false, error: opened.error || "Gamut didn't open the chat." };
@@ -4248,6 +4248,23 @@ function startCued() {
 ipcMain.handle(IPC.CUED_LIST, () => { startCued(); return cuedPayload(); });
 ipcMain.handle(IPC.CUED_CHANGE, (_, changes) => { startCued(); cuedSync.change(changes); return cuedPayload(); });
 ipcMain.on(IPC.CUED_POKE, () => cuedSync?.poke());
+// Build now: a new Claude chat in the item's project (shown), its first message the item;
+// the item turns 'building' with that chat's Claude session id (the phone follows it too).
+ipcMain.handle(IPC.CUED_BUILD, async (_, { id, project, prompt } = {}) => {
+  startCued();
+  const item = cuedSync.list().find(i => i.id === id);
+  if (!item) return { ok: false, error: 'That item is gone.' };
+  const r = await companionStart({ project: project || null, prompt, show: true });
+  if (!r.ok) return r;
+  cuedSync.change({ ...item, status: 'building', session: r.session });
+  return { ok: true };
+});
+// The chat building an item: bring its tab to the front (switching project if need be).
+ipcMain.handle(IPC.CUED_OPEN, async (_, { session } = {}) => {
+  const tab = [...acpSessions.entries()].find(([, e]) => e.sessionId && e.sessionId === session);
+  if (!tab) return { ok: false, error: 'That chat isn’t open in Gamut.' };
+  return companionCtl('focus', { id: tab[0] }, 10000);
+});
 
 function startCompanion() {
   if (companionLink) return;

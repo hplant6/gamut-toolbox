@@ -7069,6 +7069,58 @@ function paintLoopsPill() {
   const CHECK = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>';
   const HAMMER = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5l3.5 3.5M7.5 5l3.5 3.5M8.75 7.25L3 13"/><path d="M8 2.5l2-1 4.5 4.5-1 2"/></svg>';
 
+  // ── Build now ──
+  // Folders come as the agent saw them (/mnt/c/x, /home/…) or as Gamut keeps them (C:\x):
+  // compare one form. The project whose folder holds the item's (deepest first) gets the chat.
+  const canon = (p) => {
+    let s = String(p || '').trim().replace(/\\/g, '/');
+    let m = s.match(/^([a-zA-Z]):\/?(.*)$/);
+    if (m) s = `/mnt/${m[1].toLowerCase()}/${m[2]}`;
+    m = s.match(/^\/\/wsl(?:\.localhost|\$)\/[^/]+(\/.*)?$/i);
+    if (m) s = m[1] || '/';
+    return s.replace(/\/+$/, '').toLowerCase();
+  };
+  function projectFor(folder) {
+    if (!folder) return null;
+    const f = canon(folder);
+    let best = null, len = -1;
+    let projects = [];
+    try { projects = JSON.parse(localStorage.getItem(LS.projects) || '[]'); } catch (_) {}
+    for (const p of projects) {
+      const r = canon(p.rootDir);
+      if (r && (f === r || f.startsWith(r + '/')) && r.length > len) { best = p; len = r.length; }
+    }
+    return best;
+  }
+  const promptOf = (it) => {
+    const notes = it.notes || '', title = it.title || '';
+    if (!notes) return title;
+    return notes.startsWith(title.replace(/…$/, '')) ? notes : `${title}\n\n${notes}`;
+  };
+  let flashTimer = 0;
+  function flash(msg) {
+    statusEl.textContent = msg; statusEl.className = 'cued-status offline';
+    clearTimeout(flashTimer); flashTimer = setTimeout(render, 5000);
+  }
+  const starting = new Set();
+  async function build(it) {
+    if (starting.has(it.id)) return;
+    const p = projectFor(it.folder);
+    let prompt = promptOf(it);
+    // a folder Gamut has no project for (a WSL home folder, say): start where you are and say where
+    if (!p && it.folder) prompt = `(This is about the project at ${it.folder}.)\n\n${prompt}`;
+    starting.add(it.id); render();
+    let r;
+    try { r = await ipcRenderer.invoke(IPC.CUED_BUILD, { id: it.id, project: p ? p.id : null, prompt }); }
+    catch (e) { r = { ok: false, error: e.message || String(e) }; }
+    starting.delete(it.id); render();
+    if (!r || !r.ok) flash((r && r.error) || 'Couldn’t start the chat.');
+  }
+  async function openChat(it) {
+    const r = await ipcRenderer.invoke(IPC.CUED_OPEN, { session: it.session }).catch(e => ({ ok: false, error: e.message }));
+    if (!r || !r.ok) flash((r && r.error) || 'That chat isn’t open in Gamut.');
+  }
+
   function row(it) {
     const el = document.createElement('div');
     el.className = 'cued-row' + (it.status === 'done' ? ' done' : '') + (it.status === 'building' ? ' building' : '');
@@ -7081,6 +7133,16 @@ function paintLoopsPill() {
       <div class="cued-main"><div class="cued-title">${escHtml(it.title)}</div>
         ${preview ? `<div class="cued-notes">${escHtml(preview)}</div>` : ''}
         <div class="cued-meta">${meta}</div></div>`;
+    const canBuild = it.status === 'cued' && (it.category || 'personal') === 'work';
+    if (canBuild || (it.status === 'building' && it.session)) {
+      const b = document.createElement('button');
+      b.className = 'cued-act' + (starting.has(it.id) ? ' busy' : '');
+      b.innerHTML = canBuild ? `${HAMMER}<span>${starting.has(it.id) ? 'Starting…' : 'Build'}</span>` : '<span>Open chat</span>';
+      const proj = canBuild && projectFor(it.folder);
+      b.title = canBuild ? `New Claude chat ${proj ? 'in ' + proj.name : 'in the open project'}, starting with this` : 'Show the chat building this';
+      b.addEventListener('click', (e) => { e.stopPropagation(); canBuild ? build(it) : openChat(it); });
+      el.appendChild(b);
+    }
     el.querySelector('.cued-check').addEventListener('click', (e) => {
       e.stopPropagation();
       change({ ...it, status: it.status === 'done' ? 'cued' : 'done' });
@@ -7100,6 +7162,7 @@ function paintLoopsPill() {
         <button class="cued-e-btn cued-e-del" type="button">Delete</button>
         <button class="cued-e-btn cued-e-move" type="button">Move to ${other === 'work' ? 'Work' : 'Personal'}</button>
         <span class="cued-e-spacer"></span>
+        ${it.category === 'work' && it.status !== 'done' ? '<button class="cued-e-btn cued-e-build" type="button">Build now</button>' : ''}
         <button class="cued-e-btn cued-e-cancel" type="button">Cancel</button>
         <button class="cued-e-btn cued-e-save" type="button">Save</button>
       </div>`;
@@ -7118,6 +7181,13 @@ function paintLoopsPill() {
     };
     el.querySelector('.cued-e-save').addEventListener('click', () => save());
     el.querySelector('.cued-e-cancel').addEventListener('click', close);
+    el.querySelector('.cued-e-build')?.addEventListener('click', () => {
+      const title = t.value.replace(/\s*\n\s*/g, ' ').trim();
+      if (!title) return;
+      const next = { ...it, title, notes: n.value.trim() };
+      save();
+      build(next);
+    });
     el.querySelector('.cued-e-move').addEventListener('click', () => save({ category: other, ...(other === 'personal' ? { folder: null } : {}) }));
     el.querySelector('.cued-e-del').addEventListener('click', () => { change({ id: it.id, deleted: true }); close(); });
     el.addEventListener('keydown', (e) => {
@@ -11376,16 +11446,18 @@ ipcRenderer.on(IPC.COMPANION_ROUTE, (_, { id, text } = {}) => {
 
 // The phone starts a chat here: a new Claude tab in that project. In another project it
 // opens quietly (you stay on what you're looking at; it's there when you switch).
-ipcRenderer.on(IPC.COMPANION_START, (_, { token, project } = {}) => {
+// show: Gamut asked (Cued's Build now) — switch to that project and leave the new chat in front.
+ipcRenderer.on(IPC.COMPANION_START, (_, { token, project, show = false } = {}) => {
   let id = null, error = null;
   try {
     const projects = JSON.parse(localStorage.getItem(LS.projects) || '[]');
     const pid = project || currentProjectId();
     if (project && !projects.some(p => p.id === project)) error = "That project isn't in Gamut any more.";
     else {
+      if (show && pid && pid !== currentProjectId()) window.__companionCtl?.switchProject(pid);
       const was = activeId;
       id = createSession(nextClaudeName(), 'claude', true, false, undefined, pid);
-      if (pid !== currentProjectId() && was != null && sessions.has(was)) switchSession(was);
+      if (!show && pid !== currentProjectId() && was != null && sessions.has(was)) switchSession(was);
       renderPtyTabs();
     }
   } catch (e) { error = e.message || String(e); }
