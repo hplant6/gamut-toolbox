@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.29.0] - 2026-12-03
+
+### Added
+- **Cued, your to-do list from the Claude Companion phone app, next to Storybook.** A fourth option in the Browser / Loops / Storybook switch shows the same list as the phone, kept in sync both ways through the Companion's PC agent.
+  - Work and Personal lists; add, edit title and notes, mark done, move between lists, delete. Done items collapse under "Done".
+  - Works offline from a saved copy; edits go up when the agent and relay are back.
+  - **Build** on a Work item opens a new Claude chat in its project with the item as the first message, and marks it Building. **Open chat** brings that chat back.
+- **Cue things by voice.** A mic on the Cued field: say it and it's added. In voice chat, "remind me to…", "add … to my to-do list" or "put on my work list: …" go to Cued instead of to Claude, with a sound and a spoken confirmation.
+- **A 3D visualizer in voice mode**, brought over from vaporTV: an orb, a spectrum wave and a ring that react to your voice and Claude's. Mix (the default) takes turns between them. Pick one, or the old Strands, in Settings → Voice.
+- **Volume control in voice mode**, next to Mute: a slider for Claude's voice and the voice-mode sounds.
+- **Finished projects can be cleaned up.** Five days after a project's pull request is merged, Gamut offers to permanently delete its folder or branch, always asking first, in a card over the chat. It never deletes anything with uncommitted or unpushed work, stashes, running servers, or your main checkouts. Right-click a project in Mission Control to keep it forever.
+
+### Changed
+- **New Project asks for a name in the chat column** instead of a modal, so the Browser, Loops or Storybook panel can't cover it.
+- **Links in chat have a copy button** right after them.
+
+### Fixed
+- **The Browser ignored the address bar** after a page closed itself. It now recovers, and pages can no longer close the Browser.
+
 ## [1.28.0] - 2026-12-03
 
 ### Added
