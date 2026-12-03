@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.30.0] - 2026-12-03
+
+### Changed
+- **Loops open in Loopdeck, not a terminal tab.** Start loop on a PR, or hand a chat off to a loop, and Gamut switches to the Loops panel with that loop's card opened, scrolled into view and highlighted. Start the watch with its **Start steward** button and talk to it from its reply box. "Open in Gamut" is gone from Loopdeck inside Gamut.
+
 ## [1.29.0] - 2026-12-03
 
 ### Added
