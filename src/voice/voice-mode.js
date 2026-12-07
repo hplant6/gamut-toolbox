@@ -2,7 +2,7 @@
 // button left of the bookmark swaps the text input for the voice panel, and the footer's
 // typing controls for voice ones:
 //
-//   [ strands visualizer with the talk ring over it ]
+//   [ wave visualizer (theme graph colours) with the talk ring over it ]
 //   STATE LABEL
 //   "what you said" (dashed, while it's on its way)
 //   footer:  VOICE ▸ … [stop] [clear] [mic] [voice mode] [ DONE ]
@@ -26,6 +26,7 @@ const { createWave } = require('./wave');
 const { createViz3d } = require('./viz3d');
 
 const ICON = {
+  keyboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7 14h10"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   micOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V6a3 3 0 0 0-5.7-1.3"/><path d="M5 11a7 7 0 0 0 11.5 5.4M19 11a7 7 0 0 1-.4 2.3M12 18v3M3 3l18 18"/></svg>',
   wave: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>',
@@ -65,7 +66,7 @@ function themePalette(el) {
     const bg = rgb(v('--spec-header-bg') || v('--bg-base'), '#111113');
     const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) < 0.5;
     const mid = mix(g1, g2, 0.5);
-    cache = { you: [g1, mid, g2], claude: [g2, mid, g1], core: dark ? [1, 1, 1] : rgb(v('--spec-text'), '#222222'), dark };
+    cache = { you: [g1, mid, g2], claude: [g2, mid, g1], core: dark ? [1, 1, 1] : rgb(v('--spec-text'), '#222222'), dark, g1, g2 };
     at = now;
     return cache;
   };
@@ -81,7 +82,8 @@ const LABEL = {
   failed: 'Problem',
 };
 
-function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission, soundsOn = () => true, addCued = null }) {
+function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission, soundsOn = () => true, addCued = null,
+  attachments = () => [], removeAttachment = () => {} }) {
   const area = document.getElementById('ui-input-area');
   const panel = document.getElementById('voice-panel');
   const btn = document.getElementById('btn-voice-mode');
@@ -97,7 +99,10 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   const stopBtn = document.getElementById('vp-stop');
   const endBtn = document.getElementById('vp-end');
   const clearBtn = document.getElementById('vp-clear');
+  const exitBtn = document.getElementById('vp-exit');
+  const attachEl = panel.querySelector('.vp-attach');
   stopBtn.innerHTML = ICON.stop;
+  if (exitBtn) exitBtn.innerHTML = ICON.keyboard;
 
   let on = false, phase = 'off', muted = false, sessionId = null, micLevel = 0, held = '';
   const manual = () => !(voice.settings && voice.settings().sendOnPause);
@@ -114,17 +119,18 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (phase === 'working' || phase === 'transcribing') return { source: 'working' };
     return { source: 'none' };
   }, themePalette(panel));
-  // The three.js visualizer (vaporTV's looks), unless Settings → Voice picks Strands. It hears
-  // the mic while you talk and Claude's voice while it speaks; between, it drifts. The 2D wave
-  // keeps running underneath, unseen: the ring's pulse reads its smoothed level.
+  // The visualizer: vaporTV's Wave, in the theme's graph colours. It hears the mic while you
+  // talk and Claude's voice while it speaks; between, it drifts. The 2D strands keep running
+  // underneath, unseen (the ring's pulse reads their smoothed level), and show instead when
+  // there's no WebGL.
+  const palette = themePalette(panel);
   let viz = null;
-  const stage = panel.querySelector('.vp-stage');
   const hearing = () => (phase === 'speaking' ? voice.speakingAnalyser?.() : (phase === 'listening' || phase === 'asking') && !muted ? mic.analyser() : null);
   function startViz() {
     stopViz();
-    const look = (voice.settings && voice.settings().visualizer) || 'mix';
-    if (look === 'strands') return;
-    viz = createViz3d(stage, { look, analyser: hearing, active: () => !!hearing() });
+    // Behind the whole panel, the label and what you said included, not just the ring's strip:
+    // more room for it to rise into.
+    viz = createViz3d(panel, { analyser: hearing, active: () => !!hearing(), colors: palette });
     if (!viz.start()) { viz = null; return; }   // no WebGL: the strands it is
     panel.classList.add('viz3d');
   }
@@ -133,7 +139,6 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     viz = null;
     panel.classList.remove('viz3d');
   }
-  voice.onVisualizer?.(() => { if (on) startViz(); });
 
   // The ring's outer pulse follows the same level (smoothed by the wave).
   let ringRaf = 0;
@@ -148,7 +153,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       if (r && r.error) throw new Error(r.error);
       return (r && r.text) || '';
     },
-    send: (text) => { sfx.play('sent'); showHeard(text); sendText(text); setTimeout(() => showHeard(''), 1500); },
+    send: (text) => { sfx.play('sent'); showHeard(text); sendText(text); paintAttach(); setTimeout(() => showHeard(''), 1500); },
+    hasAttachments: () => attachments().length > 0,
     speak: (text) => voice.speak(text, { projectId: projectId() }),
     skipSpeech: () => voice.skip(),
     spokenVersion: async (reply) => { const r = await voice.summarize(reply); return (r && r.text) || ''; },
@@ -207,6 +213,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     ringIcon.innerHTML = icon;
     ring.disabled = !(phase === 'listening' || phase === 'speaking' || phase === 'asking');
     ring.setAttribute('aria-label', phase === 'speaking' ? 'Skip' : 'Send');
+    // Send: what you've said so far (the ring's tap, when listening); nothing to send otherwise.
+    endBtn.disabled = !(phase === 'listening' || phase === 'asking');
     stopBtn.hidden = phase !== 'working';
     if ('held' in p) held = p.held || '';
     if (phase !== 'working') held = '';
@@ -300,6 +308,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     voice.setVoiceModeSession(sessionId);
     area.classList.add('voice-on');
     panel.hidden = false;
+    paintAttach();   // images already attached in the composer go with what you say
     btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true');
     btn.title = 'Back to typing';
     paintVoices();
@@ -343,6 +352,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     area.classList.remove('voice-on');
     panel.hidden = true;
     showHeard('');
+    paintAttach();
     btn.classList.remove('active'); btn.setAttribute('aria-pressed', 'false');
     btn.title = 'Voice mode — talk with this chat';
     closeVoiceMenu();
@@ -353,7 +363,31 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function showToastSafe(t) { try { (window.showToast || (() => {}))(t, { duration: 4000 }); } catch (_) {} }
 
   btn.addEventListener('click', () => (on ? exit() : enter()));
-  endBtn.addEventListener('click', exit);
+  endBtn.addEventListener('click', () => { if (phase === 'listening' || phase === 'asking') convo.tap(); });
+  exitBtn?.addEventListener('click', exit);
+
+  // Images dropped on voice mode: the composer's own drop (renderer.js) attaches them to the
+  // next message; here they show as thumbnails you can take off again.
+  function paintAttach() {
+    if (!attachEl) return;
+    const list = on ? attachments() : [];
+    attachEl.hidden = !list.length;
+    attachEl.replaceChildren(...list.map((p) => {
+      const item = document.createElement('span');
+      item.className = 'vp-attach-item';
+      item.title = p;
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = 'file:///' + encodeURI(String(p).replace(/\\/g, '/').replace(/^\/+/, '')).replace(/#/g, '%23');
+      const x = document.createElement('button');
+      x.type = 'button'; x.className = 'vp-attach-x'; x.setAttribute('aria-label', 'Remove'); x.textContent = '×';
+      x.addEventListener('click', () => { removeAttachment(p); paintAttach(); });
+      item.append(img, x);
+      return item;
+    }));
+  }
+  // After the composer's drop handler has added them.
+  area.addEventListener('drop', () => { if (on) setTimeout(paintAttach, 0); });
   ring.addEventListener('click', () => convo.tap());
   stopBtn.addEventListener('click', stopAgent);
   clearBtn.addEventListener('click', () => { sfx.play('denied'); convo.clear(); });

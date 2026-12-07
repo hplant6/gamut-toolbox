@@ -33,6 +33,7 @@ function createConversation(deps) {
     answerPermission,    // (approve: boolean) → void
     manualSend = () => true,   // () → boolean: tap to send instead of sending on a pause
     intercept = () => null,    // (text) → what to say back if it was handled here (not sent), else null
+    hasAttachments = () => false,   // () → boolean: images dropped in, waiting to go with the next send
     onPhase = () => {},  // ({ phase, heard, error, live })
   } = deps;
 
@@ -45,6 +46,7 @@ function createConversation(deps) {
   let loopingRun = -1;    // only one listening loop per run (two would cancel each other's listen forever)
   let pieces = [];        // tap-to-send: the phrases transcribed so far
   let clearGen = 0;       // bumps on clear(): transcriptions still on their way are dropped
+  let tapped = false;     // the last listen ended on a tap (Send / the ring), not on its own
 
   const set = (p, extra = {}) => { phase = p; onPhase({ phase, heard, ...extra }); };
 
@@ -98,7 +100,14 @@ function createConversation(deps) {
       if (phase === 'listening' || phase === 'asking') {
         const text = (phase === 'listening' && manualSend()) ? await listenManual(myRun) : await listenOnce(myRun);
         if (myRun !== run) return;
-        if (!text) continue;
+        const wasTapped = tapped;
+        tapped = false;
+        if (!text) {
+          // Sent with nothing said, but images dropped in: they go on their own. (Only on a tap:
+          // a stretch of silence never sends anything.)
+          if (wasTapped && phase === 'listening' && hasAttachments()) { send(''); set('working', { sent: '' }); }
+          continue;
+        }
         if (phase === 'asking' && pendingAsk) { onAnswer(text); continue; }
         if (phase === 'listening') {
           let handled = null;
@@ -162,7 +171,7 @@ function createConversation(deps) {
     },
     // The ring: send what you've said now / skip what it's saying.
     tap() {
-      if (phase === 'listening' || phase === 'asking') mic.finishNow();
+      if (phase === 'listening' || phase === 'asking') { tapped = true; mic.finishNow(); }
       else if (phase === 'speaking') skipSpeech();
     },
     // The chat finished a turn: say the spoken version, then listen (or send what was held).

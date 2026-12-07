@@ -4195,7 +4195,7 @@ html, body {
 #ui-input-area.voice-on #save-prompt-tag,
 #ui-input-area.voice-on #btn-save-prompt,
 #ui-input-area.voice-on #btn-ui-send { display: none !important; }
-#ui-input-area.voice-on { max-height: none; }
+#ui-input-area.voice-on { max-height: none; background: var(--spec-black); }   /* voice mode on the theme's darkest shade (Shade 8) */
 /* Voice picker — the permission-mode pill's look, menu opening upward */
 #vp-voice-wrap { position: relative; flex-shrink: 0; align-self: center; margin-right: auto; }
 #vp-voice {
@@ -4232,7 +4232,7 @@ html, body {
   font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600;
   letter-spacing: 0.06em; color: var(--spec-text-dim); font-variant-numeric: tabular-nums;
 }
-/* Done — in Send's seat, with its look */
+/* Send — in the typing Send's seat, with its look: sends what you've said (and any images) */
 #vp-end {
   flex: none; width: 30%; height: auto; min-width: 0; padding: 0;
   align-items: center; justify-content: center;
@@ -4242,12 +4242,34 @@ html, body {
   cursor: pointer; transition: background 0.12s;
 }
 #vp-end:hover { background: var(--spec-accent); }
+#vp-end:disabled { opacity: 0.45; cursor: default; background: var(--spec-accent-dark); }   /* nothing to send while Claude speaks or works */
 
 #voice-panel { display: none; --vp-color: var(--spec-text); }
 #ui-input-area.voice-on #voice-panel:not([hidden]) {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   padding: 10px 14px 12px;
+  position: relative;   /* the 3D visualizer (.vp-viz) fills the whole panel, behind its text */
 }
+#voice-panel > :not(.vp-viz) { position: relative; z-index: 1; }
+/* The label and what you said sit on the visualizer: a dark pill each (the theme's darkest
+   shade), so they read over its brightest middle — which is the label's own colour. */
+#voice-panel > .vp-label, #voice-panel .vp-phrase {
+  background: color-mix(in srgb, var(--spec-black) 78%, transparent);
+  border-radius: 999px; padding: 2px 9px;
+}
+#voice-panel .vp-phrase { border-radius: 8px; }
+/* A file dragged over voice mode: the panel says it will take it */
+#ui-input-area.voice-on.drag-over #voice-panel { outline: 1.5px dashed color-mix(in srgb, var(--spec-graph-2, var(--spec-accent)) 70%, transparent); outline-offset: -6px; }
+/* Images dropped in, waiting to go with the next send */
+.vp-attach { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.vp-attach[hidden] { display: none; }
+.vp-attach-item { position: relative; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; border: 1px solid var(--spec-structural); background: var(--spec-header-bg); }
+.vp-attach-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vp-attach-x {
+  position: absolute; top: 2px; right: 2px; width: 16px; min-width: 16px; height: 16px; padding: 0;
+  border: none; border-radius: 50%; background: rgba(0, 0, 0, 0.7); color: #fff; font-size: 12px; line-height: 16px; cursor: pointer;
+}
+.vp-attach-x:hover { background: var(--danger); }
 #voice-panel[data-phase="listening"] { --vp-color: var(--spec-graph-1, var(--spec-accent)); }
 #voice-panel[data-phase="speaking"]  { --vp-color: var(--spec-graph-2, var(--spec-accent)); }
 #voice-panel[data-phase="asking"] { --vp-color: var(--warning); }

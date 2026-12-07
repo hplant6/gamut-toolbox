@@ -27,7 +27,6 @@ const DEFAULTS = {
   onError: true,
   quietWhenWatching: true,     // a chat you're looking at doesn't announce itself
   sendOnPause: false,          // voice mode: off = you tap to send (long pauses are fine); on = a pause sends
-  visualizer: 'mix',           // voice mode: mix | orb | wave | ring (three.js, from vaporTV) | strands (the 2D one)
   summaries: 'auto',           // auto (local → haiku → plain) | local | haiku | plain
   projectVoices: {},           // projectId → voice id
 };
@@ -104,7 +103,6 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
   // One volume for everything spoken (and voice mode's sounds): the Voice settings slider
   // and voice mode's own volume control both set it, and each follows the other.
   const volumeListeners = new Set();
-  const visualizerListeners = new Set();
   function setVolume(v) {
     settings.volume = Math.max(0, Math.min(1, +v || 0));
     queue.setVolume(settings.volume);   // the line being spoken changes too
@@ -256,13 +254,6 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     if (enhanceSelect) { enhanceSelect(sel); sel.closest('.ct-select')?.classList.add('ua-ct'); }
     sel.addEventListener('change', () => { settings.voice = sel.value; saveSettings(settings); sample(); });
 
-    const viz = $('voice-visualizer');
-    if (viz) {
-      viz.value = settings.visualizer || 'mix';
-      if (enhanceSelect) { enhanceSelect(viz); viz.closest('.ct-select')?.classList.add('ua-ct'); }
-      viz.addEventListener('change', () => { settings.visualizer = viz.value; saveSettings(settings); visualizerListeners.forEach(f => { try { f(viz.value); } catch (_) {} }); });
-    }
-
     const sum = $('voice-summaries');
     if (sum) {
       sum.value = settings.summaries;
@@ -332,7 +323,6 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     volume: () => settings.volume,
     setVolume,
     onVolume: (fn) => { volumeListeners.add(fn); return () => volumeListeners.delete(fn); },
-    onVisualizer: (fn) => { visualizerListeners.add(fn); return () => visualizerListeners.delete(fn); },
     voiceFor, setProjectVoice,
     turnEnded, permission, errored,
     ensureModel, warm, apiKeyFor,

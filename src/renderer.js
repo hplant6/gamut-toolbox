@@ -3324,7 +3324,18 @@ window.__voiceMode = require('./voice/voice-mode').init({
   enhanceSelect,
   getSession: () => sessions.get(activeId),
   describe: voiceDescribe,
-  sendText: (text) => { uiTextarea.value = text; sendUiMessage(); },
+  // What was said replaces the composer's text, but images dropped in (their chips) stay and
+  // go with it — setting .value alone would wipe them.
+  sendText: (text) => {
+    const kept = ChipEditor.chips(uiTextarea).filter(c => c.dataset.path && isChatImage(c.dataset.path));
+    uiTextarea.value = '';
+    for (const c of kept) uiTextarea.append(c, document.createTextNode(' '));
+    if (text) uiTextarea.append(document.createTextNode(text));
+    uiTextarea.dispatchEvent(new Event('input'));
+    sendUiMessage();
+  },
+  attachments: () => ChipEditor.chips(uiTextarea).filter(c => c.dataset.path && isChatImage(c.dataset.path)).map(c => c.dataset.path),
+  removeAttachment: (p) => { for (const c of ChipEditor.chips(uiTextarea)) if (c.dataset.path === p) c.remove(); uiTextarea.dispatchEvent(new Event('input')); },
   interrupt: () => interruptActiveSession(),
   soundsOn: () => Notif.isOn(),   // the same switch as the chat's alert sounds
   addCued: (text, category, s) => window.__cuedAdd?.(text, category, s),   // "remind me to …" → Cued

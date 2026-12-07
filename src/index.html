@@ -275,6 +275,8 @@
             </button>
           </div>
           <div class="vp-heard" aria-live="polite"></div>
+          <!-- Images dropped on voice mode: they go with the next thing you send -->
+          <div class="vp-attach" hidden></div>
         </div>
         <div id="ui-footer">
           <div id="mode-wrap" style="display:none">
@@ -308,7 +310,8 @@
             <svg xmlns="http://www.w3.org/2000/svg" height="14" width="14" viewBox="0 0 18 18"><path d="M14.25,16.25l-5.25-3.5-5.25,3.5V3.75c0-1.105,.895-2,2-2h6.5c1.105,0,2,.895,2,2v12.5Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
           </button>
           <button id="btn-ui-send">Send</button>
-          <button id="vp-end" class="vp-foot" type="button" title="Back to typing">Done</button>
+          <button id="vp-exit" class="vp-foot vp-fbtn" type="button" title="Back to typing" aria-label="Back to typing"></button>
+          <button id="vp-end" class="vp-foot" type="button" title="Send what you said (and any images dropped in)">Send</button>
         </div>
       </div>
 
@@ -1630,16 +1633,6 @@
         <div class="ua-field"><span class="ua-flabel">Start with the project name</span><button id="voice-say-project" class="vt-switch" role="switch" aria-checked="false" title="“mono: …” — and the chat name when a project has several"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Quiet for the chat on screen</span><button id="voice-quiet-watching" class="vt-switch" role="switch" aria-checked="false" title="Skip updates from the chat you’re looking at while Gamut is focused (approvals still speak)"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Voice mode: send when I pause</span><button id="voice-send-on-pause" class="vt-switch" role="switch" aria-checked="false" title="Off: nothing is sent until you tap the mic ring, so you can pause to think. On: a pause of about a second sends what you said."><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
-        <div class="ua-field">
-          <label class="ua-flabel" for="voice-visualizer">Voice mode visualizer</label>
-          <select id="voice-visualizer" class="ua-select">
-            <option value="mix">Mix — orb, wave and ring take turns</option>
-            <option value="orb">Orb</option>
-            <option value="wave">Wave</option>
-            <option value="ring">Ring</option>
-            <option value="strands">Strands (light)</option>
-          </select>
-        </div>
         <div class="ua-field">
           <label class="ua-flabel" for="voice-summaries">Summaries from</label>
           <select id="voice-summaries" class="ua-select">
