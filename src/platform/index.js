@@ -73,14 +73,31 @@ function claudeConfigDirArgs() {
     : ['bash', '-lc', 'echo "$HOME/.claude"'];
 }
 
-// Translate a Windows drive path to its WSL /mnt path, for handing a working
-// directory to a WSL-side agent (its ACP session cwd — Claude Code chdirs into it
-// and fails to launch if it's a raw `C:\…` path). POSIX: identity.
+// Translate a Windows path to the path WSL sees, for handing a working directory to a
+// WSL-side agent (its ACP session cwd — Claude Code chdirs into it and fails to launch if
+// it's a raw `C:\…` path): a drive path to its /mnt path, and a folder on WSL's own disk
+// (\\wsl.localhost\<distro>\home\…, or \\wsl$\…) to its Linux path. POSIX: identity.
+const WSL_UNC = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)?$/i;
 function toWslPath(p) {
   if (!IS_WIN || !p) return p;
+  const u = WSL_UNC.exec(p);
+  if (u) return (u[2] || '\\').replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
   const m = /^([A-Za-z]):[\\/](.*)$/.exec(p);
   return m ? '/mnt/' + m[1].toLowerCase() + '/' + m[2].replace(/\\/g, '/') : p;
 }
+// The other way: a Linux path back to one Windows can open. /mnt/c/x → C:\x; anything else
+// is on WSL's own disk, reached through the share of the distro `like` names (a
+// \\wsl.localhost\<distro>\… path the Linux one was found next to), else `distro`.
+// POSIX, or a path that isn't a Linux one: unchanged.
+function fromWslPath(p, { like = '', distro = '' } = {}) {
+  if (!IS_WIN || !p || !p.startsWith('/')) return p;
+  const m = /^\/mnt\/([a-z])(?:\/(.*))?$/i.exec(p);
+  if (m) return m[1].toUpperCase() + ':\\' + (m[2] || '').replace(/\//g, '\\');
+  const d = (WSL_UNC.exec(like) || [])[1] || distro;
+  return d ? '\\\\wsl.localhost\\' + d + p.replace(/\//g, '\\') : p;
+}
+// Whether a path is on WSL's own disk, seen from Windows.
+const isWslShare = (p) => IS_WIN && WSL_UNC.test(String(p || ''));
 
 // ── Generic *nix runners (delegate to nixFileArgs) ────────────────
 // execFile-based: resolves stdout string, or null on error.
@@ -417,7 +434,7 @@ function readRealScale() {
 
 module.exports = {
   homeDir,
-  nixFileArgs, cmdFileArgs, claudeConfigDirArgs, toWslPath,
+  nixFileArgs, cmdFileArgs, claudeConfigDirArgs, toWslPath, fromWslPath, isWslShare,
   nixExecFile, nixExecInput, nixSpawn, cmdSpawn,
   checkNixEnv, resolveAgentEnv, agentVersion, agentCwd,
   gitBase,

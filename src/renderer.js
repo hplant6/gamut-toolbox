@@ -4865,11 +4865,20 @@ ipcRenderer.on(IPC.ACP_PERMISSION_REQUEST, (_, { id, reqId, kind, title, canAlwa
 // project and is waiting on an answer, so it gets the same treatment as a permission
 // request: a numbered card in the approval stack with 1/2 shortcuts. Whichever way
 // the user answers is echoed back to the agent, since it can't see this UI.
-function showProjectPrompt({ name, dir, note, branch, onCreate, onStay }) {
-  const s = acpSession(activeId);
-  if (!s || !s.permStackEl) {   // no agent session (or a PTY tab) → fall back to a toast
-    showToast(`New project suggested: ${name}`, { duration: 6000 });
+function showProjectPrompt({ name, dir, note, branch, sid, onCreate, onStay, onDone }) {
+  // On the chat that asked (sid), not whichever tab happens to be showing: it used to go to the
+  // active tab, so with another tab (or a terminal) in front the prompt landed somewhere unseen,
+  // or became a 6s toast, and the agent waited on an answer nobody was asked for.
+  const s = acpSession(sid) || acpSession(activeId);
+  if (!s || !s.permStackEl) {   // no agent chat to put it on → say so, and for long enough to read
+    showToast(`An agent suggested a new project, "${name}", but its chat isn't open. Open it and ask again.`, { duration: 15000 });
+    onDone && onDone();
     return;
+  }
+  if (s.id !== activeId) {
+    // Waiting on another tab: its dot says so, and a toast says which.
+    flagSessionTab(s, 'permission');
+    showToast(`"${s.title || 'An agent'}" is asking whether to start a new project — open that tab to answer.`, { duration: 12000 });
   }
   const here = (() => {   // the switcher's own helpers live in a closure — read the registry directly
     try {
@@ -4898,7 +4907,7 @@ function showProjectPrompt({ name, dir, note, branch, onCreate, onStay }) {
   // Blank (or all spaces) falls back to the suggestion — clearing the box is not a
   // request for a project with no name.
   const chosenName = () => nameEl.value.trim() || name;
-  const close = () => { card.remove(); showTopPerm(s); };
+  const close = () => { card.remove(); showTopPerm(s); onDone && onDone(); };
   const decide = (create) => {
     const picked = create ? chosenName() : name;   // read before close() drops the card
     close();
@@ -4906,10 +4915,10 @@ function showProjectPrompt({ name, dir, note, branch, onCreate, onStay }) {
       // onCreate makes the folder and moves this chat into it — it answers the agent itself.
       Promise.resolve(onCreate && onCreate(picked)).then((r) => {
         if (r && r.handled) return;
-        routeToActiveSession(`Gamut Toolbox: I created a new project for "${picked}" at ${dir}. Work there from now on.`);
+        routeToSession(s.id, `Gamut Toolbox: I created a new project for "${picked}" at ${dir}. Work there from now on.`);
       });
     }
-    else        { onStay   && onStay();   routeToActiveSession(`Gamut Toolbox: staying in ${here} — treat this as part of the current project.`); }
+    else        { onStay   && onStay();   routeToSession(s.id, `Gamut Toolbox: staying in ${here} — treat this as part of the current project.`); }
   };
   card.querySelector('.acp-perm-allow').addEventListener('click', () => decide(true));
   card.querySelector('.acp-perm-deny').addEventListener('click', () => decide(false));
@@ -14276,6 +14285,16 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     const decisionKey = (dir, branch) => normDir(dir) + (branch ? '@' + branch : '');
     const saveDecision = (key, val) => { try { const d = loadDecisions(); d[key] = val; localStorage.setItem(DECISIONS_KEY, JSON.stringify(d)); } catch (_) {} };
     const promptedThisSession = new Set();   // avoid re-queuing the same dir every poll before a decision lands
+    const openAgentPrompts = new Set();      // agents' new-project prompts on screen now, by decisionKey
+    // A folder as Windows and WSL both name it (C:\x and /mnt/c/x), for comparing.
+    const sameDir = (d) => normDir(String(d || '').replace(/^\/mnt\/([a-z])(?=\/|$)/i, '$1:'));
+    // The agent chat working in `dir` (its own folder, or its project's): the one showing if it
+    // is one, else the one most recently used. Null when none is.
+    function agentSessionForDir(dir) {
+      const want = sameDir(dir);
+      const all = [...sessions.values()].filter(x => x.type === 'acp' && (sameDir(x.cwd) === want || sameDir(sessionDir(x.id)) === want));
+      return all.find(x => x.id === activeId) || all[all.length - 1] || acpSession(activeId);
+    }
 
     // Anchored, app-owned card (one at a time; extras queue) — the app drives the ask,
     // not the agent, so it's reliable and costs no tokens.
@@ -14313,13 +14332,16 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     // folder; the user is only asked whether it's a new project). Returns main's result
     // ({ dir, branch, … }) or null after telling the user why it failed.
     async function createWorktreeProject(t, name, { moveChat = false, chatFirst = false } = {}) {
+      // Usually seconds (a fetch and a worktree of the repo's copy); the first time a repo is
+      // seen it's copied whole, which can take a while.
       const busy = showToast('Creating the project folder…', { spinner: true });
       let res = null;
-      try { res = await ipcRenderer.invoke(IPC.PROJECT_WORKTREE, { dir: t.dir, branch: t.branch, name }); } catch (e) { res = { ok: false, error: String(e) }; }
+      try { res = await ipcRenderer.invoke(IPC.PROJECT_WORKTREE, { dir: t.dir, branch: t.branch, name, repo: t.repo || '' }); } catch (e) { res = { ok: false, error: String(e) }; }
       busy.dismiss();
       if (!res || !res.ok) { showToast('Could not create the project folder: ' + ((res && res.error) || 'unknown error'), { duration: 8000 }); return null; }
       const entry = registerProject(res.dir, (name || '').trim() || `${nameFor(t.dir)} (${res.branch})`);
-      if (entry && t.remote) updateProject(entry.id, p => { p.repo = { remote: t.remote, branch: res.branch }; });
+      const remote = res.remote || t.remote;   // the repo it's a worktree of (another one, for a `repo` signal)
+      if (entry && remote) updateProject(entry.id, p => { p.repo = { remote, branch: res.branch }; });
       if (entry && chatFirst) markChatFirst(entry.id);
       if (entry && moveChat) adoptActiveSession(entry.id);
       if (entry) activateProjectById(entry.id);
@@ -14389,21 +14411,29 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
         // known-project bail — the folder being known is precisely the point.
         const onBranch = !!t.branch;
         const key = decisionKey(t.dir, t.branch);
-        if (promptedThisSession.has(key) || loadDecisions()[key]) return;
-        if (!onBranch && isKnownProject(t.dir)) return;
-        promptedThisSession.add(key);
+        // The chat that signalled: the agent whose folder this is (the tab showing may be another).
+        const asker = agentSessionForDir(t.dir);
+        // An agent asking is a deliberate request, so unlike the git watchers' prompts it isn't
+        // silenced by an earlier answer or an earlier ask this run (a retry after a prompt that
+        // never showed used to be dropped): only while the same prompt is still open.
+        if (openAgentPrompts.has(key)) return;
+        if (!onBranch && isKnownProject(t.dir)) {
+          if (asker) routeToSession(asker.id, `Gamut Toolbox: ${t.dir} is already a project, so there's nothing to create — carry on there.`);
+          return;
+        }
+        openAgentPrompts.add(key);
         const nm = (t.suggestedName || '').trim() || (onBranch ? `${nameFor(t.dir)} (${t.branch})` : nameFor(t.dir));
         // Numbered prompt in the approval stack — the agent is waiting on the answer,
         // so it gets the same weight (and 1/2 shortcuts) as a permission request.
         showProjectPrompt({
-          name: nm, dir: t.dir, note: t.note || '', branch: t.branch || '',
+          name: nm, dir: t.dir, note: t.note || '', branch: t.branch || '', sid: asker && asker.id,
+          onDone: () => openAgentPrompts.delete(key),
           onCreate: async (picked) => {
             saveDecision(key, 'project');
-            const asker = sessions.get(activeId);   // the chat that signalled — it moves with the project
             if (onBranch) {
               const res = await createWorktreeProject(t, picked, { moveChat: true, chatFirst: true });
               if (!res) { routeToSession(asker && asker.id, `Gamut Toolbox: the user wants "${picked}" as a new project, but its folder could not be created — say so, and carry on here for now.`); return { handled: true }; }
-              await moveChatInto(asker, res.dir, `Gamut Toolbox: "${picked}" is a new project in its own folder, ${res.dir} — a git worktree of this repo on branch "${res.branch}"${res.existed ? ' (it already had one)' : ''}. Work only there; the old folder belongs to the previous project.${res.existed ? '' : ' It is a fresh checkout, so install dependencies before starting a dev server.'}${res.note ? ' ' + res.note : ''}`);
+              await moveChatInto(asker, res.dir, `Gamut Toolbox: "${picked}" is a new project in its own folder, ${res.dir} — a git worktree of ${res.remote ? res.remote : 'this repo'} on branch "${res.branch}"${res.existed ? ' (it already had one)' : ''}. Work only there; the old folder belongs to the previous project.${res.existed ? '' : ' It is a fresh checkout, so install dependencies before starting a dev server.'}${res.note ? ' ' + res.note : ''}`);
               return { handled: true };
             }
             adoptDirAsProject(t.dir, { ...t, name: picked }, true, true);

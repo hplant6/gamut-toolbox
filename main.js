@@ -2625,13 +2625,16 @@ function projectBlock(dir) {
     '',
     '### When the work changes',
     'Watch for work that does **not** belong to this project. For example: **starting a brand-new app or project from scratch**, or moving onto a different repo or task unrelated to what is described above. Bringing in the code this project is about is **not** new work — see "Where this project\'s files go".',
-    'Also signal when the user moves onto **a different branch or PR of this same repo** — add `"branch": "<name>"` to the file and leave `dir` as this project\'s root. `branch` is the branch the **new** work will be on (the one you are about to create or check out), never the branch currently checked out. Do **not** create or check out that branch in this folder yourself: if the user says yes, Gamut Toolbox gives it its own folder (a git worktree next to this repo, on that branch) and restarts you inside it with this conversation intact.',
+    'Also signal when the user moves onto **a different branch or PR of this same repo** — add `"branch": "<name>"` to the file and leave `dir` as this project\'s root. `branch` is the branch the **new** work will be on (the one you are about to create or check out), never the branch currently checked out. Do **not** create or check out that branch in this folder yourself: if the user says yes, Gamut Toolbox gives it its own folder (a git worktree of its copy of the repo, on that branch, in ~/code) and restarts you inside it with this conversation intact.',
+    'The same for a branch or PR of **another repo listed under "Repos already on this machine"**: add `"repo": "<its URL>"` as well as `"branch"`, and leave `dir` as this project\'s root.',
     'When you notice that, do **not** ask in chat and do not start the work yet. Write the file below instead — Gamut Toolbox shows the user a prompt with the choice, and tells you which way they answered. Wait for that reply before continuing. A new project always gets its own folder — never keep working on it in this one.',
     'The file (Gamut Toolbox consumes it immediately):',
     '',
     '```json',
     `// write it HERE, always — ${path.join(dir, '.cathode', 'signal.json')}`,
     '{ "action": "new-project", "name": "<short title for the work>", "dir": "<absolute path of the folder>", "reason": "<one line: why it is separate>" }',
+    '// a branch or PR (of this repo, or of a listed one with "repo"):',
+    '{ "action": "new-project", "name": "<short title>", "dir": "<this project\'s Root>", "branch": "<the new work\'s branch>", "repo": "<URL, only for another repo>", "reason": "<one line>" }',
     '// or, after working in a folder outside Root the user pointed you at:',
     '{ "action": "link", "dir": "<absolute path of that folder>" }',
     '```',
@@ -2651,11 +2654,19 @@ function filesLines(dir) {
     '',
     "### Where this project's files go",
     `Everything for this project lives under Root${shellDir !== dir ? ` (\`${shellDir}\` from a shell)` : ''}. Create, download and clone into it — never into your home folder, a temp folder, or next to Root.`,
-    '- When the user asks for a repo, clone a **fresh copy here**, even if a checkout of it already exists elsewhere on this machine. Do not search the disk for an existing copy and work in that.',
   ];
+  // Repos Gamut keeps a copy of: never cloned again (mono is 1.9 GB — hours), only given
+  // worktrees, which take seconds.
+  const bases = knownBases();
+  if (bases.length) {
+    out.push('- **Repos already on this machine.** Gamut Toolbox keeps one copy of each and gives every project its own git worktree of it, made in seconds. **Never `git clone` these, never `git fetch` them into Root, and never work in their copies directly:**');
+    for (const b of bases) out.push(`  - ${b.remote} (copy at \`${b.dir}\` — Gamut Toolbox's; leave it alone)`);
+    out.push('  For new work on one of them (a new branch or PR, or this project\'s first code) write the `new-project` signal below with `"repo"` and `"branch"`. Gamut Toolbox makes the worktree and moves you into it.');
+  }
+  out.push('- When the user asks for a repo that **isn\'t** listed, clone a fresh copy here. Do not search the disk for an existing copy and work in that.');
   if (fresh) {
     out.push(
-      '- This project is new: Root is an empty git repo with no commits. The first repo the user asks for **is** this project\'s code — check it out into Root itself, not a subfolder, and do not write a signal for it:',
+      '- This project is new: Root is an empty git repo with no commits. The first repo the user asks for **is** this project\'s code. If it\'s one of the repos listed above, write the signal for it (with `"repo"` and the branch the work will be on) instead of downloading it. Otherwise check it out into Root itself, not a subfolder, and do not write a signal for it:',
       '```sh',
       `cd "${shellDir}" && git remote add origin <url> && git fetch origin && git remote set-head origin -a && B=$(git rev-parse --abbrev-ref origin/HEAD) && B=\${B#origin/} && git checkout -f -B "$B" --track "origin/$B"`,
       '```',
@@ -2944,7 +2955,8 @@ function readAgentSignal(dir) {
   if (sig.action === 'link') { uiSend(IPC.PROJECT_TRIGGER, { dir: target, reason: 'link', projectDir: dir, gitRoot: gitRootOf(target) }); return; }
   uiSend(IPC.PROJECT_TRIGGER, {
     dir: target, reason: 'agent',
-    branch: String(sig.branch || '').slice(0, 120),   // set → a branch/PR of this same repo
+    branch: String(sig.branch || '').slice(0, 120),   // set → a branch/PR (of this repo, or of `repo`)
+    repo: String(sig.repo || '').slice(0, 300),       // set → that repo's base copy, not this folder's
     suggestedName: String(sig.name || '').slice(0, 80),
     note: String(sig.reason || '').slice(0, 200),
     ...dirInfo(target),
@@ -2959,8 +2971,14 @@ function watchAgentSignal(dir) {
   try {
     _sigWatcher = fs.watch(d, (_e, file) => { if (file === 'signal.json') setTimeout(() => readAgentSignal(dir), 60); });
   } catch (_) {}
+  // Polled too: on WSL's own disk (\\wsl.localhost\…) change notifications never arrive, so
+  // an agent there could never reach us; and a missed event elsewhere is caught within 2s.
+  clearInterval(_sigPoll);
+  const fp = path.join(d, 'signal.json');
+  _sigPoll = setInterval(() => { fs.promises.access(fp).then(() => readAgentSignal(dir), () => {}); }, 2000);
   readAgentSignal(dir);   // catch one written while we weren't looking
 }
+let _sigPoll = null;
 
 // ── What this project is currently working on ────────────────────
 // A label (branch, or the PR title when gh can supply one) shown beside the project
@@ -2999,7 +3017,9 @@ function gitDirs(dir) {
     if (fs.statSync(p).isDirectory()) return { gitDir: p, commonDir: p };
     const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(p, 'utf8'));
     if (!m) return null;
-    const gitDir = path.resolve(dir, m[1].trim());
+    // A worktree WSL's git made records a Linux path (/home/…/.git/worktrees/x): reach it
+    // through the same WSL share the worktree is on, not as C:\home\….
+    const gitDir = path.resolve(dir, platform.fromWslPath(m[1].trim(), { like: dir }));
     let commonDir = gitDir;
     try { commonDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch (_) {}
     return { gitDir, commonDir };
@@ -3085,11 +3105,189 @@ function gitErrText(r) {
 function folderSlug(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 }
-ipcMain.handle(IPC.PROJECT_WORKTREE, async (_, { dir, branch, name } = {}) => {
+// ── One copy of each repo; every project a worktree of it ──────────────────────────
+// A new project for a repo used to mean a fresh clone (mono: 1.9 GB, hours), and its
+// folder sat on C:, where WSL's git, pnpm and builds are several times slower. Now each
+// repo has one *base* copy in the projects home (~/code, on WSL's own disk on Windows),
+// found there or cloned once; a new branch or PR of it is `git fetch` into the base
+// (seconds) and a `git worktree add` next to it (seconds), sharing the base's history.
+
+// Where new projects go: ~/code — on Windows, WSL's ~/code as \\wsl.localhost\<distro>\….
+let _projectsHome = null;
+async function projectsHome() {
+  if (_projectsHome) return _projectsHome;
+  let home = '';
+  if (IS_WIN_HOST) {
+    const out = await new Promise(resolve => execFile('wsl.exe', ['-e', 'sh', '-c', 'echo "$WSL_DISTRO_NAME|$HOME"'], { timeout: 20000, windowsHide: true },
+      (err, stdout) => resolve(err ? '' : String(stdout || '').trim())));
+    const [distro, h] = out.split('|');
+    if (distro && h && h.startsWith('/')) home = platform.fromWslPath(h.replace(/\/+$/, '') + '/code', { distro });
+  } else home = path.join(os.homedir(), 'code');
+  if (!home) return '';
+  try { fs.mkdirSync(home, { recursive: true }); } catch (_) {}
+  return (_projectsHome = home);
+}
+// Git where the folder is: WSL's git for a folder on WSL's disk (Windows git over the
+// share is slow and trips on its symlinks), else the host's (with gitRunAny's fallback).
+// Paths in `args` that name folders must already be in the form that git will see.
+function gitIn(dir, args, timeout = 60000) {
+  if (!platform.isWslShare(dir)) return gitRunAny(dir, args, timeout);
+  const { bin, prefix } = platform.gitBase(dir);
+  return new Promise(resolve => execFile(bin, [...prefix, ...args], { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+    (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
+}
+// A path as the git that runs in `dir` sees it (gitIn): Linux for a WSL-share repo.
+const gitPathFor = (dir, p) => platform.isWslShare(dir) ? platform.toWslPath(p) : p;
+// github.com/owner/repo for any spelling of a remote (https, ssh, .git, trailing /).
+function remoteKey(url) {
+  let s = String(url || '').trim().replace(/\/+$/, '').replace(/\.git$/i, '');
+  const ssh = /^(?:ssh:\/\/)?[^@\/]+@([^:\/]+)[:\/](.+)$/.exec(s);
+  if (ssh) s = ssh[1] + '/' + ssh[2];
+  else s = s.replace(/^[a-z+]+:\/\//i, '').replace(/^[^@\/]+@/, '');
+  return s.toLowerCase();
+}
+const repoNameOf = (url) => (remoteKey(url).split('/').pop() || 'repo').replace(/[^a-z0-9._-]+/gi, '-');
+const BASES_FILE = () => path.join(app.getPath('userData'), 'repo-bases.json');
+function readBases() { try { return JSON.parse(fs.readFileSync(BASES_FILE(), 'utf8')) || {}; } catch (_) { return {}; } }
+function saveBase(remote, dir) { const b = readBases(); b[remoteKey(remote)] = { remote, dir }; try { fs.writeFileSync(BASES_FILE(), JSON.stringify(b, null, 2)); } catch (_) {} }
+const isFullClone = (d) => { try { return fs.statSync(path.join(d, '.git')).isDirectory(); } catch (_) { return false; } };
+// The base copy of `remote`: the one on record, else a full clone of it in the projects
+// home (one named after the repo first), recorded. '' if there isn't one.
+async function findBase(remote) {
+  const key = remoteKey(remote);
+  const known = readBases()[key];
+  if (known && isFullClone(known.dir) && remoteKey(gitRemoteOf(known.dir)) === key) return known.dir;
+  const home = await projectsHome();
+  if (!home) return '';
+  let names = [];
+  try { names = await fs.promises.readdir(home); } catch (_) { return ''; }
+  const want = repoNameOf(remote).toLowerCase();
+  names.sort((a, b) => (b.toLowerCase() === want) - (a.toLowerCase() === want));
+  for (const n of names) {
+    const d = path.join(home, n);
+    if (isFullClone(d) && remoteKey(gitRemoteOf(d)) === key) { saveBase(remote, d); return d; }
+  }
+  return '';
+}
+// Look for base copies of every repo in the projects home once at startup, so the agents'
+// project block can list them from the first session.
+async function discoverBases() {
+  const home = await projectsHome();
+  if (!home) return;
+  let names = [];
+  try { names = await fs.promises.readdir(home); } catch (_) { return; }
+  const have = new Set(Object.keys(readBases()));
+  // A folder named after its repo (~/code/mono) first: a project's own full clone
+  // (~/code/Marketplace, say) is someone's work in progress, not the copy to branch from.
+  const named = (n) => { const d = path.join(home, n); const r = isFullClone(d) ? gitRemoteOf(d) : ''; return r && repoNameOf(r).toLowerCase() === n.toLowerCase(); };
+  names.sort((a, b) => named(b) - named(a));
+  for (const n of names) {
+    const d = path.join(home, n);
+    const r = isFullClone(d) ? gitRemoteOf(d) : '';
+    if (r && !have.has(remoteKey(r))) { saveBase(r, d); have.add(remoteKey(r)); }
+  }
+}
+app.whenReady().then(() => setTimeout(() => discoverBases().catch(() => {}), 8000));
+// The base copy of `remote`, made in the projects home if there's none yet. From `seed`
+// (a clone of it already on this machine) when there is one: copied locally, then pointed
+// back at GitHub, so only what's new comes over the network. Else cloned from GitHub —
+// the one full download that repo ever needs.
+async function ensureBase(remote, seed = '') {
+  const found = await findBase(remote);
+  if (found) return { dir: found };
+  const home = await projectsHome();
+  if (!home) return { error: 'No projects folder (~/code) to put a copy of the repo in' };
+  let target = path.join(home, repoNameOf(remote));
+  for (let i = 2; fs.existsSync(target); i++) target = path.join(home, repoNameOf(remote) + '-' + i);
+  const to = gitPathFor(home, target);
+  let r = { ok: false };
+  if (seed && remoteKey(gitRemoteOf(seed)) === remoteKey(remote)) {
+    r = await gitIn(home, ['clone', '--no-checkout', gitPathFor(home, platform.isWslShare(home) ? platform.toWslPath(seed) : seed), to], 3600 * 1000);
+    if (r.ok) r = await gitIn(target, ['remote', 'set-url', 'origin', remote]);
+    // The copy took the seed's idea of GitHub's default branch (whatever the seed had
+    // checked out); ask GitHub for the real one.
+    if (r.ok) await gitIn(target, ['remote', 'set-head', 'origin', '--auto'], 120000);
+    if (r.ok) await gitIn(target, ['checkout', '-q', '--detach'], 600000);
+    if (!r.ok) { viewLog('seeding the base of ' + remote + ' from ' + seed + ' failed: ' + gitErrText(r)); try { fs.rmSync(target, { recursive: true, force: true }); } catch (_) {} }
+  }
+  if (!r.ok) {
+    r = await gitIn(home, ['clone', remote, to], 4 * 3600 * 1000);
+    if (!r.ok) return { error: 'git clone failed: ' + gitErrText(r) };
+  }
+  saveBase(remote, target);
+  return { dir: target, cloned: true };
+}
+const hasRef = async (dir, ref) => (await gitIn(dir, ['rev-parse', '--verify', '--quiet', ref])).ok;
+// A worktree of `remote`'s base copy on `branch`, in the projects home. The branch is the
+// local one if the base has it, else GitHub's, else a new one from the default branch,
+// not tracking it (a bare `git push` then makes the branch on GitHub rather than pushing
+// to main).
+async function worktreeFromBase(remote, branch, name, seed = '') {
+  const b = await ensureBase(remote, seed);
+  if (b.error) return { ok: false, error: b.error };
+  const base = b.dir;
+  const fetched = await gitIn(base, ['fetch', 'origin', '--prune'], 3600 * 1000);
+  // Already has a folder of its own → that's the project's home.
+  const list = await gitIn(base, ['worktree', 'list', '--porcelain']);
+  for (const blk of list.out.split(/\n\s*\n/)) {
+    const wt = /^worktree (.+)$/m.exec(blk), br = /^branch refs\/heads\/(.+)$/m.exec(blk);
+    if (wt && br && br[1] === branch) return { ok: true, dir: platform.fromWslPath(wt[1].trim(), { like: base }), existed: true, branch, remote, base };
+  }
+  const home = await projectsHome();
+  const stem = repoNameOf(remote) + '-' + (folderSlug(name) || folderSlug(branch) || 'work');
+  let target = path.join(home, stem);
+  for (let i = 2; fs.existsSync(target); i++) target = path.join(home, stem + '-' + i);
+  const to = gitPathFor(base, target);
+  let add;
+  if (await hasRef(base, 'refs/heads/' + branch)) add = await gitIn(base, ['worktree', 'add', to, branch], 600000);
+  else if (await hasRef(base, 'refs/remotes/origin/' + branch)) add = await gitIn(base, ['worktree', 'add', '--track', '-b', branch, to, 'origin/' + branch], 600000);
+  else {
+    let from = (await gitIn(base, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).out;
+    if (from && !(await hasRef(base, 'refs/remotes/' + from))) from = '';   // a stale default
+    if (!from) for (const c of ['origin/main', 'origin/master']) if (await hasRef(base, 'refs/remotes/' + c)) { from = c; break; }
+    if (!from) return { ok: false, error: 'Could not tell ' + remote + '\'s default branch' };
+    add = await gitIn(base, ['worktree', 'add', '--no-track', '-b', branch, to, from], 600000);
+  }
+  if (!add.ok) return { ok: false, error: 'git worktree add failed: ' + gitErrText(add) };
+  // The branch's first push creates it on GitHub (no upstream to guess at).
+  await gitIn(target, ['config', 'push.autoSetupRemote', 'true']);
+  // Untracked env files at the base's root don't come with a worktree; the dev server needs them.
+  try {
+    for (const f of fs.readdirSync(base)) {
+      if (/^\.env(\..+)?$/.test(f) && !fs.existsSync(path.join(target, f))) fs.copyFileSync(path.join(base, f), path.join(target, f));
+    }
+  } catch (_) {}
+  const note = fetched.ok ? '' : 'Could not fetch the latest from GitHub (' + gitErrText(fetched) + '), so it starts from the copy already here.';
+  return { ok: true, dir: target, branch, created: true, remote, base, cloned: !!b.cloned, note };
+}
+// Base copies on record, for the agents' project block: [{ remote, dir }] (dir as an
+// agent's shell sees it).
+function knownBases() {
+  return Object.values(readBases()).filter(b => b && b.remote && b.dir && fs.existsSync(b.dir)).map(b => ({ remote: b.remote, dir: platform.toWslPath(b.dir) }));
+}
+
+ipcMain.handle(IPC.PROJECT_WORKTREE, async (_, { dir, branch, name, repo } = {}) => {
   try {
     branch = String(branch || '').trim();
     const root = gitRootOf(dir || '');
-    if (!root || !branch) return { ok: false, error: 'Not a git repo, or no branch' };
+    if (!branch) return { ok: false, error: 'No branch' };
+    // A branch of a repo with a remote → a worktree of that repo's base copy, in ~/code.
+    // Not when the branch lives only in this folder's own clone (made or switched to here,
+    // not on the base): its commits, and any uncommitted work, are here — the worktree is
+    // made from this folder instead, as before.
+    const remote = String(repo || '').trim() || (root ? gitRemoteOf(root) : '');
+    if (remote) {
+      const base = await findBase(remote);
+      const sameRepo = base && root && (gitDirs(base) || {}).commonDir === (gitDirs(root) || {}).commonDir;
+      const onlyHere = root && !sameRepo && gitBranchOf(root) === branch ||
+        (root && !sameRepo && (await gitIn(root, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + branch])).ok);
+      if (!onlyHere) {
+        const r = await worktreeFromBase(remote, branch, name, root);
+        if (r.ok || repo) return r;   // asked for that repo: no other way to make it
+        viewLog('worktree from base failed, making it from ' + root + ': ' + r.error);
+      }
+    }
+    if (!root) return { ok: false, error: 'Not a git repo, and no repo named' };
     // The branch already has its own folder (an earlier worktree) → that's the project's home.
     const list = await gitRun(root, ['worktree', 'list', '--porcelain']);
     let current = '';
@@ -5062,8 +5260,11 @@ ipcMain.handle(IPC.SHOW_FILE_DIALOG, async () => {
 });
 
 ipcMain.handle(IPC.SHOW_FOLDER_DIALOG, async () => {
+  // Starts in the projects home (~/code, WSL's own disk on Windows), where new work belongs.
+  let defaultPath;
+  try { const home = await projectsHome(); if (home && fs.existsSync(home)) defaultPath = home; } catch (_) {}
   const { filePaths } = await dialog.showOpenDialog(mainWindow, {
-    properties: ['openDirectory'],
+    properties: ['openDirectory'], ...(defaultPath && { defaultPath }),
   });
   return filePaths[0] || null;
 });
