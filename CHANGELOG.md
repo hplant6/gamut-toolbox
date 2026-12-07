@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.31.0] - 2026-12-07
+
+### Added
+- **Drop images into voice mode.** They show as thumbnails under what you've said (× takes one off) and go with the next thing you send. Press Send without saying anything and they go on their own.
+- **Voice mode has a Send button** where Done was: it sends what you've said so far, like tapping the ring. A square keyboard button beside it goes back to typing.
+
+### Changed
+- **New projects are git worktrees, not fresh clones.** Gamut keeps one copy of each repo in `~/code` (WSL's own disk on Windows, where git, installs and builds are far faster) and gives every new branch or PR project its own worktree of it in seconds, instead of downloading the whole repo again (hours, for a large one). A repo it hasn't seen is copied once, from a clone already on the machine if there is one. Agents are told never to clone those repos and to ask Gamut for a worktree instead, for any repo it has, and new branches don't push to main by accident. Projects on WSL's disk now work throughout: their chats, branches and agent requests.
+- **Voice mode's visualizer is the Wave alone, in your theme's graph colours**, filling the whole panel behind the label and what you've said, edge to edge. The choice in Settings → Voice is gone. Voice mode sits on the theme's darkest shade.
+
+### Fixed
+- **An agent's "start a new project?" prompt now appears on the chat that asked**, with that tab flagged when it isn't the one showing; before, it could land on another tab or vanish. Asking again shows it again.
+
 ## [1.30.0] - 2026-12-03
 
 ### Changed
