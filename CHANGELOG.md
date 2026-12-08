@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.32.0] - 2026-12-08
+
+### Added
+- **Say that again.** After Claude has read a reply aloud, a replay button (where the keyboard button was) reads it once more, then goes back to listening. The sound-wave button is now the one way back to typing.
+- **Edit what voice mode heard.** In tap-to-send, click into any phrase under the mic to fix or delete it, in place and in the same style; what you send is the edited text. Long transcripts scroll.
+- **Enter sends, Escape clears in voice mode**, like the headset buttons. Headset (media) keys work too: one press sends or skips, a double press or Previous clears.
+- **Figma links in voice mode.** A Figma button in the footer takes a pasted link (filled in from the clipboard when there's one) and sends it with your next message, for the Figma MCP.
+- **Hide the pinned message.** An ✕ on the pin hides it for that message; a "Pinned message" switch in the status bar's ⋯ menu turns it off everywhere.
+
+### Changed
+- **No more white Browser at startup.** Until a page has loaded, or after one fails, the Browser shows the new-tab animation with why: "Waiting for localhost:3000" when a local server isn't up (the page opens on its own as soon as it starts), "Couldn't load …" with the reason otherwise, and a Retry button. Sign-in and OAuth hand-off pages are no longer remembered as the page to reopen.
+- **Voice mode's volume is a speaker icon in the panel's lower-left corner**, its slider opening up from it.
+
+### Fixed
+- **Agents' "start a new project?" prompt appears again.** Agents run in WSL and gave the folder as `/mnt/c/…` or `/home/…`; Gamut checked it from Windows, didn't find it and dropped the request without a word. Those paths are now translated, and a signal pointing at a folder that really doesn't exist says so.
+- **The status bar's bell no longer covers the ⋯ menu** when it moves out from under the tool rail: the loop button, ⋯ and bell move together.
+
 ## [1.31.0] - 2026-12-07
 
 ### Added
