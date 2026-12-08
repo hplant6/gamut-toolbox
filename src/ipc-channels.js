@@ -100,6 +100,8 @@ const IPC = Object.freeze({
   BROWSER_RELOAD: 'browser-reload',
   BROWSER_TOGGLE_DEVTOOLS: 'browser-toggle-devtools',
   BROWSER_URL_CHANGED: 'browser-url-changed',
+  BROWSER_NOPAGE: 'browser-nopage',     // main → renderer: { state: 'loading'|'failed'|'ok', url, code, desc } — no page to show yet
+  BROWSER_RETRY: 'browser-retry',       // renderer → main: load the page that failed again
   BROWSER_LOADING: 'browser-loading',   // 'loading' | 'done' | 'error' for the address-bar indicator
   BROWSER_HISTORY: 'browser-history',         // visited-URL history for address-bar suggestions
   LOCALHOST_SERVERS: 'localhost-servers',     // running localhost dev servers (for address-bar autocomplete)
@@ -256,6 +258,8 @@ const IPC = Object.freeze({
   VOICE_SUMMARIZE: 'voice-summarize',               // invoke { kind: speak|announce, reply, steps, backend, apiKey } → { text, via }
   VOICE_WARM: 'voice-warm',                         // voice mode opening: load the ears + the local summary model
   VOICE_MIC_ACCESS: 'voice-mic-access',             // invoke → true when the OS lets us use the microphone (macOS asks)
+  VOICE_MEDIA_KEYS: 'voice-media-keys',               // send { on } → main holds the media keys (headset buttons) while voice mode is on
+  VOICE_MEDIA_KEY: 'voice-media-key',                 // main → renderer: { action: 'send' | 'clear' } from a headset/media key
   LOOPS_FOCUS: 'loops-focus',                       // renderer → main: { name } — open that loop's card in the Loops view
   LOOPS_SUMMARY: 'loops-summary',                   // invoke → { up, total, you } from Loopdeck, for the Loops pill's badge
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)

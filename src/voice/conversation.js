@@ -40,6 +40,7 @@ function createConversation(deps) {
   let phase = 'off';
   let heard = '';
   let held = '';          // said while the agent was working; sent when it's done
+  let lastSpoken = '';    // the last reply it read out — Say that again repeats it
   let pendingAsk = null;  // { text } — an approval waiting on a spoken answer
   let asked = 0;
   let run = 0;            // bumps on stop(): late async results from before are dropped
@@ -48,6 +49,7 @@ function createConversation(deps) {
   let clearGen = 0;       // bumps on clear(): transcriptions still on their way are dropped
   let tapped = false;     // the last listen ended on a tap (Send / the ring), not on its own
 
+  const joinPieces = () => pieces.map((t) => String(t).trim()).filter(Boolean).join(' ');
   const set = (p, extra = {}) => { phase = p; onPhase({ phase, heard, ...extra }); };
 
   async function listenOnce(myRun) {
@@ -73,7 +75,7 @@ function createConversation(deps) {
         try { t = String(await transcribe(seg) || '').trim(); } catch (_) { t = ''; }
         if (myRun !== run || g !== clearGen || !t) return;
         pieces.push(t);
-        heard = pieces.join(' ');
+        heard = joinPieces();
         onPhase({ phase, heard, pieces: [...pieces], live: true });
       });
     };
@@ -83,7 +85,7 @@ function createConversation(deps) {
     if (r.tail) addSeg(r.tail);
     await chain;
     if (myRun !== run) return null;
-    const text = pieces.join(' ').trim();
+    const text = joinPieces();
     pieces = []; heard = '';
     if (phase === 'transcribing') set('listening', { heard: '', live: true });
     return text;
@@ -169,6 +171,14 @@ function createConversation(deps) {
       pendingAsk = null; heard = held = '';
       set('off');
     },
+    // Say that again: re-read the last reply, then listen as before. Only between turns
+    // (listening), never over an approval question.
+    lastSpoken: () => lastSpoken,
+    replay() {
+      if (phase !== 'listening' || !lastSpoken) return;
+      heard = '';
+      sayThen(lastSpoken, 'listening');
+    },
     // The ring: send what you've said now / skip what it's saying.
     tap() {
       if (phase === 'listening' || phase === 'asking') { tapped = true; mic.finishNow(); }
@@ -183,7 +193,7 @@ function createConversation(deps) {
       let text = '';
       try { text = await spokenVersion(reply); } catch (_) { text = ''; }
       if (myRun !== run) return;
-      if (text) { try { await speak(text); } catch (_) {} }
+      if (text) { lastSpoken = text; try { await speak(text); } catch (_) {} }
       if (myRun !== run) return;
       if (held) { const h = held; held = ''; send(h); set('working', { sent: h }); loop(myRun); return; }
       set('listening');
@@ -217,6 +227,14 @@ function createConversation(deps) {
       pieces = []; heard = ''; held = '';
       if (mic.clear) mic.clear();
       onPhase({ phase, heard: '', held: '', live: true });
+    },
+    // Tap to send: the phrases as you've edited them on screen (oldest first; an emptied
+    // one is dropped when it's sent). Phrases still being transcribed are appended after. Quiet — the screen already shows them.
+    editPieces(list) {
+      if (phase !== 'listening' || !Array.isArray(list)) return false;
+      pieces = list.map(String);
+      heard = joinPieces();
+      return true;
     },
     setMuted(v) { mic.setMuted(v); onPhase({ phase, heard, muted: !!v }); },
     phase: () => phase,

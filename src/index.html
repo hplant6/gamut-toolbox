@@ -277,6 +277,14 @@
           <div class="vp-heard" aria-live="polite"></div>
           <!-- Images dropped on voice mode: they go with the next thing you send -->
           <div class="vp-attach" hidden></div>
+          <!-- Volume — a bare speaker icon in the panel's lower-left corner -->
+          <div id="vp-volume-wrap">
+            <button id="vp-volume" type="button" title="Volume" aria-haspopup="true" aria-expanded="false"></button>
+            <div id="vp-volume-pop" role="group" aria-label="Voice volume">
+              <input id="vp-volume-slider" type="range" min="0" max="100" step="5" value="90" class="ua-slider voice-slider" aria-label="Volume"/>
+              <span id="vp-volume-pct">90%</span>
+            </div>
+          </div>
         </div>
         <div id="ui-footer">
           <div id="mode-wrap" style="display:none">
@@ -296,12 +304,11 @@
           </div>          <span class="ui-hint">Enter to Send &nbsp;·&nbsp; Ctrl + 1-9 Pick Option &nbsp;·&nbsp; / Commands</span>
           <span id="save-prompt-tag">saved</span>
           <button id="vp-stop" class="vp-foot vp-fbtn" type="button" title="Stop the agent" hidden></button>
-          <button id="vp-clear" class="vp-foot vp-fbtn vp-fbtn-text" type="button" title="Clear what it has heard" hidden>Clear</button>
-          <div id="vp-volume-wrap" class="vp-foot">
-            <button id="vp-volume" class="vp-fbtn" type="button" title="Volume" aria-haspopup="true" aria-expanded="false"></button>
-            <div id="vp-volume-pop" role="group" aria-label="Voice volume">
-              <input id="vp-volume-slider" type="range" min="0" max="100" step="5" value="90" class="ua-slider voice-slider" aria-label="Volume"/>
-              <span id="vp-volume-pct">90%</span>
+          <button id="vp-clear" class="vp-foot vp-fbtn vp-fbtn-text" type="button" title="Clear what it has heard (Esc)" hidden>Clear</button>
+          <div id="vp-figma-wrap" class="vp-foot">
+            <button id="vp-figma" class="vp-fbtn" type="button" title="Add a Figma link to what you send" aria-haspopup="true" aria-expanded="false"></button>
+            <div id="vp-figma-pop" role="group" aria-label="Figma link">
+              <input id="vp-figma-input" type="text" spellcheck="false" placeholder="Paste a Figma link" aria-label="Figma link"/>
             </div>
           </div>
           <button id="vp-mute" class="vp-foot vp-fbtn" type="button" title="Mute the microphone"></button>
@@ -310,8 +317,8 @@
             <svg xmlns="http://www.w3.org/2000/svg" height="14" width="14" viewBox="0 0 18 18"><path d="M14.25,16.25l-5.25-3.5-5.25,3.5V3.75c0-1.105,.895-2,2-2h6.5c1.105,0,2,.895,2,2v12.5Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
           </button>
           <button id="btn-ui-send">Send</button>
-          <button id="vp-exit" class="vp-foot vp-fbtn" type="button" title="Back to typing" aria-label="Back to typing"></button>
-          <button id="vp-end" class="vp-foot" type="button" title="Send what you said (and any images dropped in)">Send</button>
+          <button id="vp-replay" class="vp-foot vp-fbtn" type="button" title="Say that again" aria-label="Say that again" hidden></button>
+          <button id="vp-end" class="vp-foot" type="button" title="Send what you said, and any images dropped in (Enter)">Send</button>
         </div>
       </div>
 
@@ -993,6 +1000,16 @@
       </div>
       <!-- WebContentsView is positioned over this area by the main process -->
       <div id="browser-placeholder">
+        <!-- No page to show yet (server not up, still loading, failed): the animation and why,
+             in place of a white Browser. Main hides the native view meanwhile (BROWSER_NOPAGE). -->
+        <div id="bv-wait" aria-live="polite">
+          <canvas id="bv-fx" class="es-fx" aria-hidden="true"></canvas>
+          <div class="bv-wait-box">
+            <div class="bv-wait-title"></div>
+            <div class="bv-wait-sub"></div>
+            <button id="bv-retry" class="modal-btn-cancel" type="button" hidden>Retry</button>
+          </div>
+        </div>
         <div id="wf-empty">
           <div class="es-inner">
             <div class="es-hero">

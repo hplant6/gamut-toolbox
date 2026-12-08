@@ -111,6 +111,7 @@ if (process.platform === 'darwin') {
 }
 
 // ── Persistent browser URL ────────────────────────────────────────
+const { isTransientUrl } = require('./src/transient-url');
 function getStateFile() {
   return path.join(app.getPath('userData'), 'browser-state.json');
 }
@@ -121,7 +122,7 @@ function loadLastURL() {
   } catch (_) { return 'about:blank'; }
 }
 function saveLastURL(url) {
-  if (!url || url === 'about:blank') return;
+  if (!url || url === 'about:blank' || isTransientUrl(url)) return;   // a sign-in hand-off would reopen blank
   try { fs.writeFileSync(getStateFile(), JSON.stringify({ url })); } catch (e) { logErr('save last url', e); }
 }
 
@@ -163,6 +164,12 @@ const ptyProcesses = {};
 const ptyCommands  = {};
 let modalOpen      = false;
 let browserEmpty   = false;   // project URL is blank → show HTML empty state
+// No page to show yet: from launch (or a rebuilt view) until a page has loaded, and again
+// after a page fails to load. The native view (white until something paints) is moved off
+// screen while it's true, so the renderer's empty-state animation and status show instead.
+let browserNoPage  = true;
+let noPageStatus   = { state: 'loading', url: '' };   // what the renderer shows: loading | failed | ok
+let noPageWatch    = null;                            // interval: a local server to load once it's up
 let deviceEmulation = null;   // { name, fit, width, height } → size the view to a device viewport
 let resizingDevice  = false;  // true while the user is ghost-dragging a resize handle
 const DEVICE_HANDLE = 14;     // backdrop reserved on the view's right+bottom for resize handles
@@ -553,10 +560,74 @@ function localModelTags() {
 }
 ipcMain.handle(IPC.LOCAL_MODELS, () => localModelTags());
 
+// ── Browser "no page" state ───────────────────────────────────────
+// A server that isn't up (the usual case at launch) or a page still loading left the
+// Browser a big white rectangle. Until a page has actually loaded the view is hidden and
+// the renderer shows the empty-state animation with why; a local server that isn't
+// running is checked every few seconds and its page loaded as soon as it answers.
+const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/i;
+function setNoPage(on, status) {
+  const was = browserNoPage;
+  browserNoPage = !!on;
+  if (status) noPageStatus = status;
+  if (!browserNoPage) { noPageStatus = { state: 'ok', url: '' }; stopNoPageWatch(); }
+  uiSend(IPC.BROWSER_NOPAGE, noPageStatus);
+  if (was !== browserNoPage) repositionBrowserView();
+}
+function stopNoPageWatch() { if (noPageWatch) { clearInterval(noPageWatch); noPageWatch = null; } }
+function startNoPageWatch(url) {
+  stopNoPageWatch();
+  let u; try { u = new URL(url); } catch (_) { return; }
+  if (!LOCAL_HOST.test(u.hostname)) return;   // only local servers: a public site is retried by hand
+  const port = +(u.port || (u.protocol === 'https:' ? 443 : 80));
+  let busy = false;
+  noPageWatch = setInterval(async () => {
+    if (busy || !browserNoPage) return;
+    busy = true;
+    try {
+      if (await probePort(port) && browserNoPage && noPageStatus.url === url && browserView && !browserView.webContents.isDestroyed()) {
+        stopNoPageWatch();
+        browserView.webContents.loadURL(url).catch(() => {});
+      }
+    } finally { busy = false; }
+  }, 3000);
+}
+function watchBrowserPage(wc, initialUrl) {
+  let failed = false;
+  // A new top-level page (not a hash/SPA change, not Chromium's own error page).
+  wc.on('did-start-navigation', (details) => {
+    const d = details || {};
+    if (!d.isMainFrame || d.isSameDocument || /^chrome-error:/.test(d.url || '')) return;
+    failed = false;
+    if (browserNoPage && d.url && d.url !== 'about:blank') {
+      if (noPageStatus.url !== d.url) stopNoPageWatch();   // somewhere else now
+      setNoPage(true, { state: 'loading', url: d.url });
+    }
+  });
+  wc.on('did-fail-load', (_, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return;   // -3: replaced by another navigation
+    failed = true;
+    setNoPage(true, { state: 'failed', url, code, desc });
+    startNoPageWatch(url);
+  });
+  // Drawn as soon as the document is ready; a failure that lands later hides it again.
+  wc.on('dom-ready', () => {
+    if (failed || !browserNoPage) return;
+    const u = wc.getURL();
+    if (!u || u === 'about:blank' || /^chrome-error:/.test(u)) return;
+    setNoPage(false);
+  });
+}
+ipcMain.on(IPC.BROWSER_RETRY, () => {
+  const url = noPageStatus.url || (browserView && browserView.webContents.getURL());
+  if (url && browserView && !browserView.webContents.isDestroyed()) browserView.webContents.loadURL(url).catch(() => {});
+});
+
 // ── Window setup ──────────────────────────────────────────────────
 // The Browser panel's page. Built at launch, and again by recoverBrowserView if a page
 // destroys it. `index` keeps a rebuilt view at the old view's place in the stacking order.
 function createBrowserView(url, index = -1) {
+  setNoPage(true, { state: 'loading', url: url && url !== 'about:blank' ? url : '' });   // a fresh view has drawn nothing yet
   browserView = new WebContentsView({
     // The preload makes window.close() a no-op before any page script runs (see below).
     webPreferences: { contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, 'src', 'browser-preload.js') },
@@ -598,6 +669,7 @@ function createBrowserView(url, index = -1) {
   browserView.webContents.on('did-start-loading', () => { browserLoadFailed = false; uiSend(IPC.BROWSER_LOADING, 'loading'); });
   browserView.webContents.on('did-stop-loading',  () => { if (!browserLoadFailed) uiSend(IPC.BROWSER_LOADING, 'done'); sendNavState(); });
   browserView.webContents.on('did-fail-load', (_, code, desc, url, isMainFrame) => { if (isMainFrame && code !== -3) { browserLoadFailed = true; uiSend(IPC.BROWSER_LOADING, 'error'); } });   // -3 = ABORTED (navigation replaced), ignore
+  watchBrowserPage(browserView.webContents, url);
 
   let lastNavUrl = browserView.webContents.getURL() || '';
   browserView.webContents.on('did-navigate', (_, url) => {
@@ -2368,6 +2440,31 @@ ipcMain.handle(IPC.VOICE_MIC_ACCESS, async () => {
   if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
   try { return await systemPreferences.askForMediaAccess('microphone'); } catch (_) { return false; }
 });
+// Headset buttons in voice mode: Bluetooth headphones (Shokz etc.) send their button presses
+// to the OS as media keys. While voice mode is on, Gamut holds those keys — one press (play/pause)
+// = Send, double press (next track) or previous track = Clear — and gives them back on exit, so
+// music apps get them the rest of the time.
+const VOICE_MEDIA_KEYS = { MediaPlayPause: 'send', MediaNextTrack: 'clear', MediaPreviousTrack: 'clear' };
+let voiceMediaKeysOn = false;
+function setVoiceMediaKeys(on) {
+  const { globalShortcut, systemPreferences } = require('electron');
+  if (on === voiceMediaKeysOn) return;
+  voiceMediaKeysOn = on;
+  for (const key of Object.keys(VOICE_MEDIA_KEYS)) { try { globalShortcut.unregister(key); } catch (_) {} }
+  if (!on) return;
+  // macOS only lets a trusted accessibility client take the media keys.
+  if (process.platform === 'darwin' && !systemPreferences.isTrustedAccessibilityClient(false)) {
+    console.warn('[voice] media keys need Accessibility access on macOS — headset buttons stay with the system');
+    return;
+  }
+  for (const [key, action] of Object.entries(VOICE_MEDIA_KEYS)) {
+    let ok = false;
+    try { ok = globalShortcut.register(key, () => uiSend(IPC.VOICE_MEDIA_KEY, { action })); } catch (_) {}
+    if (!ok) console.warn('[voice] could not take the ' + key + ' key (another app holds it)');
+  }
+}
+ipcMain.on(IPC.VOICE_MEDIA_KEYS, (_, { on } = {}) => setVoiceMediaKeys(!!on));
+app.on('will-quit', () => setVoiceMediaKeys(false));
 app.on('before-quit', () => { tts.shutdown(); asr.shutdown(); });
 
 // ── Storybook agent-memory files ──────────────────────────────────
@@ -2631,7 +2728,7 @@ function projectBlock(dir) {
     'The file (Gamut Toolbox consumes it immediately):',
     '',
     '```json',
-    `// write it HERE, always — ${path.join(dir, '.cathode', 'signal.json')}`,
+    `// write it HERE, always — ${path.join(dir, '.cathode', 'signal.json')}${IS_WIN_HOST ? ` (\`${platform.toWslPath(path.join(dir, '.cathode', 'signal.json'))}\` from a shell)` : ''}`,
     '{ "action": "new-project", "name": "<short title for the work>", "dir": "<absolute path of the folder>", "reason": "<one line: why it is separate>" }',
     '// a branch or PR (of this repo, or of a listed one with "repo"):',
     '{ "action": "new-project", "name": "<short title>", "dir": "<this project\'s Root>", "branch": "<the new work\'s branch>", "repo": "<URL, only for another repo>", "reason": "<one line>" }',
@@ -2863,7 +2960,7 @@ function repositionBrowserView(overrideFraction) {
   // browserEmpty → the project URL is blank; hide the view so the HTML empty
   // state in #browser-placeholder shows through.
   // single-pane chat → the chat fills the main area; hide the browser entirely.
-  if (modalOpen || rightPanelMode !== 'project' || browserEmpty || singlePane === 'chat') {
+  if (modalOpen || rightPanelMode !== 'project' || browserEmpty || browserNoPage || singlePane === 'chat') {
     browserView.setBounds(OFFSCREEN_BOUNDS);
     uiSend(IPC.DEVICE_VIEW_BOUNDS, null);   // hide the resize handles
     return;
@@ -2942,16 +3039,27 @@ ipcMain.on(IPC.SET_PROJECT_DIR, (_, { dir, project } = {}) => {
 // watchers raise. A file (not an MCP tool) so every agent can use it with no extra
 // wiring or permissions — and it's consumed on read, so it can't re-fire.
 let _sigWatcher = null;
-function readAgentSignal(dir) {
+async function readAgentSignal(dir) {
   const fp = path.join(dir, '.cathode', 'signal.json');
   let raw = '';
   try { raw = fs.readFileSync(fp, 'utf8'); } catch (_) { return; }
   try { fs.unlinkSync(fp); } catch (_) {}          // one-shot
   let sig = null;
-  try { sig = JSON.parse(raw); } catch (_) { return; }
-  if (!sig || (sig.action !== 'new-project' && sig.action !== 'link')) return;
-  const target = String(sig.dir || dir);
-  if (!fs.existsSync(target)) return;
+  try { sig = JSON.parse(raw); } catch (e) { console.warn('[signal] unreadable signal.json:', e.message); return; }
+  if (!sig || (sig.action !== 'new-project' && sig.action !== 'link')) { console.warn('[signal] unknown action:', sig && sig.action); return; }
+  // Agents run in WSL, so `dir` often comes as /mnt/c/… or /home/… — seen from Windows those
+  // don't exist, and the signal used to be dropped without a word (the prompt never showed).
+  let target = String(sig.dir || dir).trim();
+  if (IS_WIN_HOST && target.startsWith('/')) {
+    let like = platform.isWslShare(dir) ? dir : '';
+    if (!like && !/^\/mnt\/[a-z](\/|$)/i.test(target)) { try { like = await projectsHome(); } catch (_) {} }
+    target = platform.fromWslPath(target, { like });
+  }
+  if (!fs.existsSync(target)) {
+    console.warn('[signal] dropped — folder not found:', sig.dir, '→', target);
+    uiSend(IPC.APP_TOAST, { kind: 'warn', duration: 10000, message: `An agent asked about a project in ${sig.dir}, but that folder doesn't exist — it was ignored.` });
+    return;
+  }
   if (sig.action === 'link') { uiSend(IPC.PROJECT_TRIGGER, { dir: target, reason: 'link', projectDir: dir, gitRoot: gitRootOf(target) }); return; }
   uiSend(IPC.PROJECT_TRIGGER, {
     dir: target, reason: 'agent',
@@ -5068,6 +5176,7 @@ ipcMain.on(IPC.RENDERER_READY, () => {
     if (!u || u === 'about:blank') u = loadLastURL();
     if (u && u !== 'about:blank') mainWindow.webContents.send(IPC.BROWSER_URL_CHANGED, u);
   } catch (_) {}
+  uiSend(IPC.BROWSER_NOPAGE, noPageStatus);   // a reloaded renderer needs the Browser's page state too
   // Same reason for Back: the view keeps its history across a renderer reload, but no
   // navigation fires afterwards, so the button would sit disabled over a real history.
   sendNavState();

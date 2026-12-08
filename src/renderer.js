@@ -16,7 +16,8 @@ try { window.iro = require('@jaames/iro'); } catch (_) {}
 // sessions.
 const { trashIcon, eyeIcon } = require('./icons');
 const ChipEditor = require('./chip-editor');
-const sessionEvents = require('./session-events');   // "a chat changed state" → project tab dots (later: voice)
+const sessionEvents = require('./session-events');
+const { isTransientUrl } = require('./transient-url');   // sign-in hand-offs: never remembered as a page to reopen   // "a chat changed state" → project tab dots (later: voice)
 // The composer and every tool's instruction box are chip editors (contenteditables with a
 // textarea-shaped API), so attached files sit in the sentence. Installed before anything
 // looks them up.
@@ -945,6 +946,14 @@ function createAcpSession(id, name, agent = 'claude', command = 'claude', resume
   stickyUser.className = 'acp-sticky-user';
   stickyUser.hidden = true;
   stickyUser.title = 'Jump to this message';
+  stickyUser.innerHTML = '<span class="acp-sticky-text"></span>'
+    + '<button class="acp-sticky-close" type="button" title="Hide (comes back for the next message)" aria-label="Hide pinned message">'
+    + '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>';
+  stickyUser.querySelector('.acp-sticky-close').addEventListener('click', (e) => {
+    e.stopPropagation();
+    stickyUser._dismissed = stickyUser._target;   // hide this turn's pin; the next turn pins again
+    stickyUser.hidden = true;
+  });
   stickyUser.addEventListener('click', () => { if (stickyUser._target) stickyUser._target.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
   chatEl.appendChild(stickyUser);
 
@@ -3644,6 +3653,17 @@ async function openStatusKebabMenu(btn) {
   }
 
   addSwitchRow(
+    'Pinned message',
+    'Keep the message you sent pinned at the top of the chat while you scroll its reply. '
+      + 'The ✕ on the pin hides it for just that message.',
+    stickyUserOn,
+    (next) => {
+      stickyUserOn = next;
+      localStorage.setItem('cathode-sticky-user', next ? '1' : '0');
+      sessions.forEach(s => { if (s.stickyUserEl && s.viewMode !== 'term') updateStickyUser(s.msgsEl, s.stickyUserEl); });
+    });
+
+  addSwitchRow(
     'Caveman',
     'Ask the agent for terse, stripped-down replies (no filler or preamble; bullets over '
       + 'prose) to save tokens. Code, commands and file paths stay exact. Stacks on any persona.',
@@ -3786,6 +3806,8 @@ function acpSetStatus(s, state) {
 // banner resting at the very top (startup) is never faded.
 // Sticky-header overlay: mirror the current turn's user message (the last one scrolled
 // past the top). Switches as you scroll between turns or post a new message.
+// Kebab switch: pin the current turn's message at the top of the chat (default on).
+let stickyUserOn = localStorage.getItem('cathode-sticky-user') !== '0';
 function updateStickyUser(msgsEl, stickyEl) {
   if (!msgsEl || !stickyEl) return;
   const line = msgsEl.getBoundingClientRect().top + 4;   // just under the container's top edge
@@ -3796,9 +3818,12 @@ function updateStickyUser(msgsEl, stickyEl) {
     else break;                                               // rest are below → done
   }
   const txt = current ? (current.querySelector('.acp-msg-text')?.textContent || '').trim() : '';
-  if (!txt) { stickyEl.hidden = true; stickyEl._target = null; return; }
+  if (!txt || !stickyUserOn) { stickyEl.hidden = true; stickyEl._target = null; return; }
   stickyEl._target = current;                                   // click → scroll back to this turn
-  if (stickyEl.textContent !== txt) stickyEl.textContent = txt;
+  if (current === stickyEl._dismissed) { stickyEl.hidden = true; return; }   // ✕'d for this turn
+  stickyEl._dismissed = null;                                   // a different turn → pin again
+  const textEl = stickyEl.querySelector('.acp-sticky-text') || stickyEl;
+  if (textEl.textContent !== txt) textEl.textContent = txt;
   stickyEl.hidden = false;
 }
 
@@ -7288,6 +7313,15 @@ function dodgeToolbar() {
   els.forEach((el, i) => {
     if (shifts[i] > 0) { el.style.position = 'relative'; el.style.left = `${-shifts[i]}px`; }
   });
+  // The bell leads a cluster (loop button, kebab, bell) — shifting the bell alone drove
+  // it left on top of the kebab. Carry its siblings by the same amount.
+  document.querySelectorAll('.notif-toggle').forEach(bell => {
+    const left = bell.style.left;
+    bell.parentElement?.querySelectorAll(':scope > .status-kebab, :scope > .status-loop').forEach(sib => {
+      sib.style.left = left;
+      sib.style.position = left ? 'relative' : '';
+    });
+  });
 }
 let _dodgeRaf = null;
 function scheduleDodge() { if (_dodgeRaf) return; _dodgeRaf = requestAnimationFrame(() => { _dodgeRaf = null; dodgeToolbar(); }); }
@@ -7326,10 +7360,52 @@ function updateWfEmpty() {
   wfEmpty.classList.toggle('visible', empty);
   if (empty && !_wfWasEmpty) refreshRunningServers();   // rescan for live dev servers when the empty state appears
   _wfWasEmpty = empty;
+  // An address, but no page to show yet (main has the native view hidden): animation + why.
+  const waiting = projectTabActive() && !empty && noPage.state !== 'ok';
+  paintBrowserWait(waiting);
   // Nothing loaded → the pick tools have nothing to act on: show them inactive.
-  document.getElementById('toolbar')?.classList.toggle('tools-inactive', empty);
+  document.getElementById('toolbar')?.classList.toggle('tools-inactive', empty || waiting);
   ipcRenderer.send(IPC.SET_BROWSER_EMPTY, empty);
 }
+
+// ── Browser: no page to show yet ──────────────────────────────────
+// Main (BROWSER_NOPAGE) says whether the Browser has a page: loading, failed (and why), or ok.
+// A local server that isn't up is checked by main and loads by itself once it answers.
+let noPage = { state: 'loading', url: '' };
+const bvWait = document.getElementById('bv-wait');
+const LOAD_ERRORS = {
+  '-102': 'nothing is answering there', '-104': "it couldn't connect", '-105': "that address couldn't be found",
+  '-106': "you're offline", '-109': "that address can't be reached", '-118': 'it took too long to answer',
+  '-7': 'it took too long to answer', '-101': 'the connection was reset', '-100': 'the connection was closed',
+  '-130': 'the proxy failed', '-137': "the name couldn't be looked up", '-21': 'the network changed',
+};
+function describeNoPage(st) {
+  let host = st.url || '';
+  let local = false;
+  try { const u = new URL(st.url); host = u.host; local = /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/i.test(u.hostname); } catch (_) {}
+  if (st.state === 'loading') return { title: 'Loading', sub: host ? `Opening ${host}…` : '', retry: false };
+  const code = String(st.code || '');
+  if (local && (code === '-102' || code === '-104' || code === '-109' || code === '-100' || code === '-101')) {
+    return { title: `Waiting for ${host}`, sub: "The server isn't running yet. The page opens on its own as soon as it starts.", retry: true };
+  }
+  if (+code <= -200 && +code > -300) return { title: `Couldn't load ${host}`, sub: "Its security certificate isn't trusted.", retry: true };
+  const why = LOAD_ERRORS[code] || (st.desc ? String(st.desc).replace(/^ERR_/, '').replace(/_/g, ' ').toLowerCase() : 'it failed to load');
+  return { title: `Couldn't load ${host}`, sub: why.charAt(0).toUpperCase() + why.slice(1) + '.', retry: true };
+}
+function paintBrowserWait(show) {
+  if (!bvWait) return;
+  bvWait.classList.toggle('visible', !!show);
+  if (!show) return;
+  const d = describeNoPage(noPage);
+  bvWait.querySelector('.bv-wait-title').textContent = d.title;
+  bvWait.querySelector('.bv-wait-sub').textContent = d.sub;
+  document.getElementById('bv-retry').hidden = !d.retry;
+}
+ipcRenderer.on(IPC.BROWSER_NOPAGE, (_, st) => { noPage = st || { state: 'ok' }; updateWfEmpty(); });
+document.getElementById('bv-retry')?.addEventListener('click', () => {
+  noPage = { ...noPage, state: 'loading' }; updateWfEmpty();
+  ipcRenderer.send(IPC.BROWSER_RETRY);
+});
 
 // Send a task straight to the active agent (fills + sends the composer immediately)
 function sendToAgent(text) {
@@ -13549,6 +13625,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     const t = (typeof tabs !== 'undefined') ? tabs.find(x => x.id === activeTabId) : null;
     const url = (t && t.url) || '';
     if (!getProject(id)) return;
+    if (url && isTransientUrl(url)) return;   // a sign-in hand-off would reopen blank — keep the page before it
     updateProject(id, p => { if (url && url !== 'about:blank') p.lastUrl = url; else delete p.lastUrl; });
   }
 
@@ -15530,6 +15607,7 @@ void main(){
 }
 initEmptyStateFx('sb-fx');   // Storybook offline hero
 initEmptyStateFx('wf-fx');   // Browser "add a server" hero
+initEmptyStateFx('bv-fx');   // Browser waiting on a page (server not up / couldn't load)
 
 // Storybook setup — the 3 ways (Start / Build / Connect) as tabs
 const sbTabs   = Array.from(document.querySelectorAll('#sb-setup .wf-tab'));

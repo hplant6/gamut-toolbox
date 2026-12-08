@@ -1939,6 +1939,18 @@ html, body {
 }
 .acp-sticky-user:hover { background: var(--spec-structural); }
 .acp-sticky-user[hidden] { display: none; }
+/* ✕ — hides the pin for this turn. Out of the line-clamped flow (absolute), shown on hover. */
+.acp-sticky-user { padding-right: 40px; }
+.acp-sticky-close {
+  position: absolute; top: 6px; right: 6px;
+  width: 22px; height: 22px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: none; border-radius: 4px; background: transparent;
+  color: var(--spec-text-faint); cursor: pointer;
+  opacity: 0; transition: opacity 0.12s, color 0.12s;
+}
+.acp-sticky-user:hover .acp-sticky-close, .acp-sticky-close:focus-visible { opacity: 1; }
+.acp-sticky-close:hover { background: transparent; color: var(--spec-text); }
 
 /* Scroll-to-bottom button — bottom-right of the chat, above the status bar. Its `right`
    is set from JS to exactly clear the tool rail's live overhang (updateScrollBtn). */
@@ -4216,11 +4228,44 @@ html, body {
 }
 #vp-voice-menu.open { display: block; }
 /* Volume — a footer icon button; its slider opens upward in the voice menu's panel */
-#vp-volume-wrap { position: static; flex-shrink: 0; }               /* the slider anchors to #ui-footer, not the button */
-#vp-volume { height: 100%; }
-#vp-volume.open { color: var(--spec-text); background: var(--spec-structural); }
+/* Volume — a bare speaker icon in the voice panel's lower-left corner; the slider opens up from it */
+#voice-panel > #vp-volume-wrap { position: absolute; left: 8px; bottom: 8px; z-index: 2; }
+#vp-volume {
+  display: flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; min-width: 0; padding: 0;
+  background: transparent; border: none; border-radius: 6px;
+  color: var(--spec-text-dim); cursor: pointer; transition: color 0.12s;
+}
+#vp-volume svg { width: 16px; height: 16px; }
+#vp-volume:hover, #vp-volume.open { background: transparent; color: var(--spec-text); }
+/* Figma — a footer icon button (in the volume's old seat); its link field opens upward over it */
+#vp-figma-wrap { position: static; flex-shrink: 0; }                 /* the field anchors to #ui-footer, placed over the button in JS */
+#vp-figma { height: 100%; }
+#vp-figma.open { background: var(--spec-structural); }
+#vp-figma-pop {
+  display: none; position: absolute; bottom: calc(100% + 5px); right: 0;
+  width: min(320px, 100%); padding: 8px; box-sizing: border-box;
+  background: var(--spec-input-bg);
+  border-radius: var(--radius-md); box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 200;
+}
+#vp-figma-pop.open { display: flex; }
+#vp-figma-input {
+  flex: 1; min-width: 0; background: var(--bg-toolbar); border: 1px solid var(--border);
+  border-radius: 4px; color: var(--spec-text); padding: 6px 8px; font: 12px var(--font-mono, monospace); outline: none;
+}
+#vp-figma-input:focus { border-color: var(--spec-text-dim); }
+#vp-figma-input.bad { border-color: var(--danger); }
+/* Figma links waiting to go with the next send — chips beside the dropped images */
+.vp-attach-link {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 26px; padding: 0 4px 0 8px;
+  border-radius: 6px; border: 1px solid var(--spec-structural); background: var(--spec-header-bg);
+  font: 11px var(--font-mono, monospace); color: var(--spec-text-dim);
+}
+.vp-attach-link svg { flex: none; width: 9px; height: 13px; }
+.vp-attach-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vp-attach-link .vp-attach-x { position: static; flex: none; }
 #vp-volume-pop {
-  display: none; position: absolute; bottom: calc(100% + 5px); right: 0;   /* footer's right edge: on screen at any chat width */
+  display: none; position: absolute; bottom: calc(100% + 6px); left: 0;   /* opens up and to the right of the corner icon */
   align-items: center; gap: 12px; width: min(260px, 100%); padding: 10px 14px; box-sizing: border-box;
   background: var(--spec-input-bg);                                    /* shade 7 — like the voice menu */
   border-radius: var(--radius-md); box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 200;
@@ -4310,12 +4355,19 @@ html, body {
 /* Live transcript under the ring: one phrase per block, newest on top, older ones pushed down and
    fading into the background toward the footer. The area keeps its height so the ring never jumps. */
 .vp-heard {
-  width: 100%; max-width: 560px; height: 96px; overflow: hidden;
+  width: 100%; max-width: 560px; height: 96px;
+  overflow-y: auto; overflow-x: hidden; scrollbar-width: none;   /* scrolls once it outgrows the box; no bar, same look */
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--spec-text); text-align: center;
+}
+.vp-heard::-webkit-scrollbar { display: none; }
+/* The bottom fade only while there's more below to scroll to. */
+.vp-heard.more-below {
   -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
           mask-image: linear-gradient(to bottom, #000 30%, transparent);
 }
+/* Tap to send: phrases you can click into and edit — just a caret, no other change. */
+.vp-phrase[contenteditable] { -webkit-user-select: text; user-select: text; cursor: text; outline: none; caret-color: var(--spec-text); }
 .vp-phrase { flex: none; max-width: 100%; overflow-wrap: anywhere; }
 .vp-phrase + .vp-phrase { color: var(--spec-text-dim); }
 .vp-phrase-new { animation: vp-pop 0.22s ease-out; }
@@ -4921,6 +4973,24 @@ html, body {
   background: #000;   /* pure black so the iridescent sheets blend into black (matches the Storybook empty state) */
 }
 #wf-empty.visible { display: flex; }
+/* No page to show yet — the empty state's animation, with a quiet line saying why. */
+#bv-wait {
+  display: none; position: absolute; inset: 0; overflow: hidden;
+  align-items: center; justify-content: center; text-align: center;
+  background: #000;
+}
+#bv-wait.visible { display: flex; }
+.bv-wait-box {
+  position: relative; z-index: 1; max-width: min(520px, 90%);
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 14px 20px; border-radius: var(--radius-md);
+  background: color-mix(in srgb, #000 70%, transparent);
+}
+.bv-wait-title { font-family: var(--font-title); font-stretch: 112.5%; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--spec-text); }
+.bv-wait-sub { font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--spec-text-dim); overflow-wrap: anywhere; }
+.bv-wait-sub:empty { display: none; }
+#bv-retry { width: auto; height: auto; padding: 6px 16px; margin-top: 4px; font-size: 11px; border-radius: 3px; cursor: pointer; }
+#bv-retry[hidden] { display: none; }
 /* tab-panel forms (prompt / figma / repo): dark input + orange Zalando button */
    /* shade 1 */
 /* ── Dev-server tabs + panel ─────────────────────────────────────── */

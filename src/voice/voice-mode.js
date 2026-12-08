@@ -26,7 +26,8 @@ const { createWave } = require('./wave');
 const { createViz3d } = require('./viz3d');
 
 const ICON = {
-  keyboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7 14h10"/></svg>',
+  figma: '<svg class="figma-glyph" viewBox="0 0 38 57" xmlns="http://www.w3.org/2000/svg"><path fill="#1abcfe" d="M19 28.5a9.5 9.5 0 1 1 19 0 9.5 9.5 0 1 1-19 0z"/><path fill="#0acf83" d="M0 47.5A9.5 9.5 0 0 1 9.5 38H19v9.5a9.5 9.5 0 1 1-19 0z"/><path fill="#ff7262" d="M19 0v19h9.5a9.5 9.5 0 1 0 0-19H19z"/><path fill="#f24e1e" d="M0 9.5A9.5 9.5 0 0 0 9.5 19H19V0H9.5A9.5 9.5 0 0 0 0 9.5z"/><path fill="#a259ff" d="M0 28.5A9.5 9.5 0 0 0 9.5 38H19V19H9.5A9.5 9.5 0 0 0 0 28.5z"/></svg>',
+  replay: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   micOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V6a3 3 0 0 0-5.7-1.3"/><path d="M5 11a7 7 0 0 0 11.5 5.4M19 11a7 7 0 0 1-.4 2.3M12 18v3M3 3l18 18"/></svg>',
   wave: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>',
@@ -99,12 +100,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   const stopBtn = document.getElementById('vp-stop');
   const endBtn = document.getElementById('vp-end');
   const clearBtn = document.getElementById('vp-clear');
-  const exitBtn = document.getElementById('vp-exit');
+  const replayBtn = document.getElementById('vp-replay');
   const attachEl = panel.querySelector('.vp-attach');
   stopBtn.innerHTML = ICON.stop;
-  if (exitBtn) exitBtn.innerHTML = ICON.keyboard;
+  if (replayBtn) replayBtn.innerHTML = ICON.replay;
 
   let on = false, phase = 'off', muted = false, sessionId = null, micLevel = 0, held = '';
+  const figmaLinks = [];   // Figma URLs pasted in, sent with the next message
   const manual = () => !(voice.settings && voice.settings().sendOnPause);
 
   // The phone app's interface sounds, for the moments the chat's own alerts don't cover.
@@ -146,6 +148,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
 
   const projectId = () => { const s = getSession(); return s ? (describe(s) || {}).projectId : null; };
 
+  let convoReady = false;   // paint() can run (via onPhase) before `convo` exists
   const convo = createConversation({
     mic,
     transcribe: async (samples) => {
@@ -153,8 +156,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       if (r && r.error) throw new Error(r.error);
       return (r && r.text) || '';
     },
-    send: (text) => { sfx.play('sent'); showHeard(text); sendText(text); paintAttach(); setTimeout(() => showHeard(''), 1500); },
-    hasAttachments: () => attachments().length > 0,
+    send: (text) => {
+      sfx.play('sent'); showHeard(text);
+      const links = figmaLinks.splice(0);   // Figma links ride along, one per line, for the Figma MCP
+      sendText([text, ...links].filter(Boolean).join('\n'));
+      paintAttach(); setTimeout(() => showHeard(''), 1500);
+    },
+    hasAttachments: () => attachments().length > 0 || figmaLinks.length > 0,
     speak: (text) => voice.speak(text, { projectId: projectId() }),
     skipSpeech: () => voice.skip(),
     spokenVersion: async (reply) => { const r = await voice.summarize(reply); return (r && r.text) || ''; },
@@ -173,25 +181,55 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     },
     onPhase: (p) => paint(p),
   });
+  convoReady = true;
 
   // Live transcript: one line per phrase, newest on top. A phrase that extends the list pops in
   // and pushes the older ones down; anything else (cleared, sent, held) just repaints.
   let shown = [];
-  function showHeard(text, list) {
-    const next = list ? list.filter(Boolean) : (text ? [text] : []);
-    const grew = next.length === shown.length + 1 && shown.every((t, i) => t === next[i]);
-    if (grew) {
-      const el = document.createElement('div');
-      el.className = 'vp-phrase vp-phrase-new';
-      el.textContent = next[next.length - 1];
-      heardEl.prepend(el);
-    } else {
-      heardEl.replaceChildren(...next.slice().reverse().map((t) => {
-        const el = document.createElement('div'); el.className = 'vp-phrase'; el.textContent = t; return el;
-      }));
-    }
-    shown = next;
+  // Tap to send, while listening: each phrase can be clicked into and edited (or emptied)
+  // in place, same look — the edits are what gets sent.
+  let list_editable = false;
+  const phrasesEditable = () => list_editable;
+  function makePhrase(t, cls) {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = t;
+    if (list_editable) { el.contentEditable = 'plaintext-only'; el.spellcheck = false; }
+    return el;
   }
+  function showHeard(text, list) {
+    list_editable = !!list && phase === 'listening' && manual();
+    const next = list ? [...list] : (text ? [text] : []);
+    const grew = next.length === shown.length + 1 && shown.every((t, i) => t === next[i]);
+    if (grew) heardEl.prepend(makePhrase(next[next.length - 1], 'vp-phrase vp-phrase-new'));
+    else heardEl.replaceChildren(...next.slice().reverse().map((t) => makePhrase(t, 'vp-phrase')));
+    shown = next;
+    paintHeardScroll();
+  }
+  // On screen newest is on top; the conversation keeps them oldest first.
+  const phraseEls = () => [...heardEl.querySelectorAll('.vp-phrase')].reverse();
+  function syncEdits() {
+    const list = phraseEls().map((el) => el.textContent);
+    if (convo.editPieces(list)) shown = list;
+  }
+  heardEl.addEventListener('input', () => { if (phrasesEditable()) { syncEdits(); paintHeardScroll(); } });
+  heardEl.addEventListener('focusout', (e) => {
+    const el = e.target;
+    if (!phrasesEditable() || !el.classList?.contains('vp-phrase') || el.textContent.trim()) return;
+    el.remove();                                   // emptied → gone
+    syncEdits();
+    paintHeardScroll();
+  });
+  heardEl.addEventListener('keydown', (e) => {
+    if (!phrasesEditable() || !e.target.classList?.contains('vp-phrase')) return;
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.blur(); convo.tap(); }   // Enter sends, as elsewhere
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.target.blur(); }  // Esc leaves editing
+  });
+  // Scrolls when it outgrows the box; the fade at the bottom shows only while there's more below.
+  function paintHeardScroll() {
+    heardEl.classList.toggle('more-below', heardEl.scrollHeight - heardEl.scrollTop - heardEl.clientHeight > 2);
+  }
+  heardEl.addEventListener('scroll', paintHeardScroll, { passive: true });
 
   function paint(p = {}) {
     if (p.phase) phase = p.phase;
@@ -216,6 +254,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     // Send: what you've said so far (the ring's tap, when listening); nothing to send otherwise.
     endBtn.disabled = !(phase === 'listening' || phase === 'asking');
     stopBtn.hidden = phase !== 'working';
+    // Say that again: once it has spoken a reply; usable while it's listening for you.
+    if (replayBtn) { replayBtn.hidden = !(convoReady && convo.lastSpoken()); replayBtn.disabled = phase !== 'listening'; }
     if ('held' in p) held = p.held || '';
     if (phase !== 'working') held = '';
     clearBtn.hidden = !((phase === 'listening' && manual()) || (phase === 'working' && held));
@@ -226,6 +266,10 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     muteBtn.disabled = phase === 'working';
     muteBtn.title = phase === 'working' ? 'The mic is off while Claude works'
       : muted ? 'Unmute the microphone' : 'Mute the microphone';
+    if (phase !== 'listening' && list_editable) {   // sent / working: the phrases are final now
+      list_editable = false;
+      heardEl.querySelectorAll('.vp-phrase[contenteditable]').forEach((el) => { el.removeAttribute('contenteditable'); el.blur(); });
+    }
     if (p.held) showHeard(p.held);
     if (p.live) showHeard(p.heard || '', p.pieces);   // tap to send: what it has heard so far (cleared → hidden)
   }
@@ -277,6 +321,18 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     volSlider.style.setProperty('--_pct', pct + '%');
     volPct.textContent = pct + '%';
   }
+  // Centre a footer popover over its button, kept inside the footer it's positioned against
+  // (the CSS right:0 is only the fallback before this runs).
+  function placeOver(pop, button) {
+    const host = pop.offsetParent;
+    if (!host) return;
+    const h = host.getBoundingClientRect(), b = button.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const centre = b.left + b.width / 2 - h.left;
+    const left = Math.max(0, Math.min(h.width - w, centre - w / 2));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.right = 'auto';
+  }
   function closeVolume() { volPop?.classList.remove('open'); volBtn?.classList.remove('open'); volBtn?.setAttribute('aria-expanded', 'false'); }
   if (volBtn && volPop && volSlider && voice.setVolume) {
     paintVolume();
@@ -311,6 +367,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     paintAttach();   // images already attached in the composer go with what you say
     btn.classList.add('active'); btn.setAttribute('aria-pressed', 'true');
     btn.title = 'Back to typing';
+    ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: true });   // headset buttons: Send / Clear
     paintVoices();
     paintVolume();
     paint({ phase: 'starting' });
@@ -342,6 +399,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function exit() {
     if (!on) return;
     on = false;
+    ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });
     convo.stop();
     mic.close();
     wave.stop();
@@ -357,6 +415,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     btn.title = 'Voice mode — talk with this chat';
     closeVoiceMenu();
     closeVolume();
+    closeFigma();
+    figmaLinks.length = 0;   // unsent links don't follow you back to typing
     phase = 'off';
   }
 
@@ -364,15 +424,28 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
 
   btn.addEventListener('click', () => (on ? exit() : enter()));
   endBtn.addEventListener('click', () => { if (phase === 'listening' || phase === 'asking') convo.tap(); });
-  exitBtn?.addEventListener('click', exit);
+  replayBtn?.addEventListener('click', () => convo.replay());
 
   // Images dropped on voice mode: the composer's own drop (renderer.js) attaches them to the
   // next message; here they show as thumbnails you can take off again.
   function paintAttach() {
     if (!attachEl) return;
     const list = on ? attachments() : [];
-    attachEl.hidden = !list.length;
-    attachEl.replaceChildren(...list.map((p) => {
+    const links = on ? figmaLinks : [];
+    attachEl.hidden = !list.length && !links.length;
+    attachEl.replaceChildren(...links.map((url) => {
+      const chip = document.createElement('span');
+      chip.className = 'vp-attach-link';
+      chip.title = url;
+      const name = document.createElement('span');
+      name.textContent = figmaName(url);
+      const x = document.createElement('button');
+      x.type = 'button'; x.className = 'vp-attach-x'; x.setAttribute('aria-label', 'Remove'); x.textContent = '×';
+      x.addEventListener('click', () => { const i = figmaLinks.indexOf(url); if (i >= 0) figmaLinks.splice(i, 1); paintAttach(); });
+      chip.insertAdjacentHTML('afterbegin', ICON.figma);
+      chip.append(name, x);
+      return chip;
+    }), ...list.map((p) => {
       const item = document.createElement('span');
       item.className = 'vp-attach-item';
       item.title = p;
@@ -391,6 +464,78 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   ring.addEventListener('click', () => convo.tap());
   stopBtn.addEventListener('click', stopAgent);
   clearBtn.addEventListener('click', () => { sfx.play('denied'); convo.clear(); });
+  // Headset buttons (media keys, held by main while voice mode is on): one press = Send (or skip
+  // what it's saying), double press / previous = Clear.
+  ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });   // a reload mid-voice-mode left them held
+  ipcRenderer.on(IPC.VOICE_MEDIA_KEY, (_, { action } = {}) => {
+    if (!on) return;
+    if (action === 'send') convo.tap();
+    else if (action === 'clear' && !clearBtn.hidden) { sfx.play('denied'); convo.clear(); }
+  });
+  // Keyboard, like the headset: Enter = Send (or skip what it's saying), Escape = Clear.
+  // Stays out of the way of text fields, open menus/pickers and modals.
+  document.addEventListener('keydown', (e) => {
+    if (!on || e.defaultPrevented || e.repeat || e.isComposing) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    if (e.key !== 'Enter' && e.key !== 'Escape') return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (voiceMenu?.contains(t) || volPop?.contains(t)) return;
+    if (document.querySelector('.modal-backdrop.open, #status-kebab-menu')) return;
+    if (e.key === 'Enter') {
+      if (!(phase === 'listening' || phase === 'asking' || phase === 'speaking')) return;
+      e.preventDefault();   // also stops a focused footer button from clicking itself
+      convo.tap();
+    } else if (!clearBtn.hidden) {
+      e.preventDefault();
+      sfx.play('denied'); convo.clear();
+    }
+  });
+  // Figma — you can't say a URL, so paste one: it goes with the next thing you send (the
+  // agent picks it up with the Figma MCP). The field opens over the button like a menu.
+  const figmaBtn = document.getElementById('vp-figma');
+  const figmaPop = document.getElementById('vp-figma-pop');
+  const figmaInput = document.getElementById('vp-figma-input');
+  const FIGMA_URL = /^https?:\/\/([\w-]+\.)?figma\.com\/\S+$/i;
+  function figmaName(url) {
+    try {
+      const u = new URL(url);
+      const parts = u.pathname.split('/').filter(Boolean);   // /design/<key>/<Name>?node-id=…
+      const name = decodeURIComponent(parts[2] || parts[1] || 'Figma').replace(/-/g, ' ');
+      const node = u.searchParams.get('node-id');
+      return node ? `${name} · ${node}` : name;
+    } catch (_) { return 'Figma link'; }
+  }
+  function closeFigma() { figmaPop?.classList.remove('open'); figmaBtn?.classList.remove('open'); figmaBtn?.setAttribute('aria-expanded', 'false'); figmaInput?.classList.remove('bad'); }
+  if (figmaBtn && figmaPop && figmaInput) {
+    figmaBtn.innerHTML = ICON.figma;
+    figmaBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (figmaPop.classList.contains('open')) { closeFigma(); return; }
+      closeVoiceMenu(); closeVolume();
+      figmaInput.value = '';
+      figmaPop.classList.add('open'); figmaBtn.classList.add('open'); figmaBtn.setAttribute('aria-expanded', 'true');
+      placeOver(figmaPop, figmaBtn);
+      figmaInput.focus();
+      try {   // a Figma link already on the clipboard: fill it in, ready for Enter
+        const clip = (await navigator.clipboard.readText()).trim();
+        if (FIGMA_URL.test(clip) && !figmaInput.value) { figmaInput.value = clip; figmaInput.select(); }
+      } catch (_) {}
+    });
+    figmaInput.addEventListener('input', () => figmaInput.classList.remove('bad'));
+    figmaInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFigma(); figmaBtn.focus(); return; }
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); e.stopPropagation();
+      const url = figmaInput.value.trim();
+      if (!FIGMA_URL.test(url)) { figmaInput.classList.add('bad'); return; }
+      if (!figmaLinks.includes(url)) figmaLinks.push(url);
+      closeFigma();
+      paintAttach();
+    });
+    document.addEventListener('click', (e) => { if (!figmaPop.contains(e.target) && e.target !== figmaBtn) closeFigma(); });
+    window.addEventListener('resize', () => { if (figmaPop.classList.contains('open')) placeOver(figmaPop, figmaBtn); });
+  }
   muteBtn.addEventListener('click', () => { sfx.play('micToggle'); muted = !muted; convo.setMuted(muted); paint({}); });
 
   // ── chat events (from renderer.js) ─────────────────────────────────
