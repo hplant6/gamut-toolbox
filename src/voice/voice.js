@@ -11,9 +11,11 @@
 
 const { IPC } = require('../ipc-channels');
 const { ipcRenderer } = require('electron');
+const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { VOICES, DEFAULT_VOICE, voiceById } = require('./voices');
 const { createSpeechQueue } = require('./speech-queue');
+const { mouthFor, levelsOf } = require('./lip-sync');
 
 const LS_KEY = 'cathode-voice';
 const DEFAULTS = {
@@ -26,6 +28,7 @@ const DEFAULTS = {
   onApproval: true,
   onError: true,
   quietWhenWatching: true,     // a chat you're looking at doesn't announce itself
+  talkingHead: true,           // voice mode: the 3D head while Claude works and speaks (when its model is here)
   sendOnPause: false,          // voice mode: off = you tap to send (long pauses are fine); on = a pause sends
   summaries: 'auto',           // auto (local → haiku → plain) | local | haiku | plain
   projectVoices: {},           // projectId → voice id
@@ -42,16 +45,26 @@ const fileUrl = (p) => pathToFileURL(String(p)).href;
 let actx = null;
 let speakLevel = 0;
 let speakAnalyser = null;   // while something plays: the 3D visualizer reads its spectrum
-function playFile(file, volume) {
+let speakMouth = null;      // while something plays: () → the talking head's mouth right now
+function playFile(file, volume, text = '') {
   const audio = new Audio(fileUrl(file));
   let finish, raf = 0, src = null, analyser = null, gain = null;
-  const done = new Promise(r => { finish = () => { cancelAnimationFrame(raf); speakLevel = 0; if (speakAnalyser === analyser) speakAnalyser = null; try { src && src.disconnect(); } catch (_) {} r(); }; });
+  // The mouth follows the line's own sound and words, read ahead from its file; what you hear is
+  // a little behind the player (a Bluetooth headset, a lot), so the mouth waits for it.
+  let shapes = null;
+  const mouth = () => (shapes ? shapes(audio.currentTime - (actx.outputLatency || 0)) : null);
+  const done = new Promise(r => { finish = () => { cancelAnimationFrame(raf); speakLevel = 0; if (speakAnalyser === analyser) speakAnalyser = null; if (speakMouth === mouth) speakMouth = null; try { src && src.disconnect(); } catch (_) {} r(); }; });
   try {
     actx = actx || new AudioContext();
     if (actx.state === 'suspended') actx.resume();
     src = actx.createMediaElementSource(audio);
     analyser = actx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0.6;
     speakAnalyser = analyser;
+    speakMouth = mouth;
+    fs.promises.readFile(file)
+      .then(b => actx.decodeAudioData(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)))
+      .then(a => { shapes = mouthFor({ text, ...levelsOf(a.getChannelData(0), a.sampleRate) }); })
+      .catch(() => {});
     gain = actx.createGain(); gain.gain.value = volume;
     src.connect(analyser); analyser.connect(gain); gain.connect(actx.destination);
     const buf = new Float32Array(analyser.fftSize);
@@ -268,7 +281,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     spd.addEventListener('input', () => { paintSlider(spd); settings.speed = +spd.value / 100; saveSettings(settings); });
 
     // Small on/off switches: which events speak, wording, quiet rule.
-    [['voice-say-project', 'sayProject'], ['voice-on-finished', 'onFinished'], ['voice-on-approval', 'onApproval'], ['voice-on-error', 'onError'], ['voice-quiet-watching', 'quietWhenWatching'], ['voice-send-on-pause', 'sendOnPause']]
+    [['voice-say-project', 'sayProject'], ['voice-on-finished', 'onFinished'], ['voice-on-approval', 'onApproval'], ['voice-on-error', 'onError'], ['voice-quiet-watching', 'quietWhenWatching'], ['voice-send-on-pause', 'sendOnPause'], ['voice-head', 'talkingHead']]
       .forEach(([id, key]) => {
         const el = $(id); if (!el) return;
         el.addEventListener('click', () => { settings[key] = !settings[key]; saveSettings(settings); paintSwitch(id, settings[key]); });
@@ -306,6 +319,8 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     paintSwitch('voice-on-error', settings.onError);
     paintSwitch('voice-quiet-watching', settings.quietWhenWatching);
     paintSwitch('voice-send-on-pause', settings.sendOnPause);
+    paintSwitch('voice-head', settings.talkingHead);
+    ipcRenderer.invoke(IPC.VOICE_HEAD).then(m => { $('voice-head-field').hidden = !m; }).catch(() => {});   // only with the model here
     setStatus('');
     refreshEngine();
     modalCtl.open();
@@ -329,6 +344,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     summarize: (reply) => ipcRenderer.invoke(IPC.VOICE_SUMMARIZE, { kind: 'speak', reply, backend: settings.summaries, apiKey: apiKeyFor() }),
     setVoiceModeSession: (id) => { voiceModeSession = id; },
     speakingLevel: () => speakLevel,
+    speakingMouth: () => (speakMouth ? speakMouth() : null),
     speakingAnalyser: () => (speakAnalyser && actx ? { node: speakAnalyser, sampleRate: actx.sampleRate } : null),
     onDownload: (fn) => { downloadListeners.add(fn); return () => downloadListeners.delete(fn); },
     onState: (fn) => { stateListeners.add(fn); return () => stateListeners.delete(fn); },

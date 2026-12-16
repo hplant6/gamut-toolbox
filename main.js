@@ -2440,6 +2440,8 @@ ipcMain.handle(IPC.VOICE_MIC_ACCESS, async () => {
   if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
   try { return await systemPreferences.askForMediaAccess('microphone'); } catch (_) { return false; }
 });
+// The talking head's model: a file of the user's own, never shipped (see src/voice/head.mjs).
+ipcMain.handle(IPC.VOICE_HEAD, () => fs.promises.readFile(path.join(app.getPath('userData'), 'voice', 'head.glb')).catch(() => null));
 // Headset buttons in voice mode: Bluetooth headphones (Shokz etc.) send their button presses
 // to the OS as media keys. While voice mode is on, Gamut holds those keys — one press (play/pause)
 // = Send, double press (next track) or previous track = Clear — and gives them back on exit, so

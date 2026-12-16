@@ -10,7 +10,7 @@
 // Chromium's echo cancellation, noise suppression and auto gain are on.
 //
 // Manual mode (listen({ manual: true, onSegment })) records until you tap — pauses, however
-// long, end nothing. It keeps every block from the first speech on; the recording is only
+// long, end nothing, and nor does time: only the tap does. It keeps every block from the first speech on; the recording is only
 // split into pieces (for the transcriber, which wants short clips) at a pause, so each cut
 // lands in silence and no word is dropped. Between pieces it keeps the last second, and any
 // block louder than ROOM+6 dB (not +10) counts as speech, so a soft restart after a pause is
@@ -25,7 +25,6 @@ const END_SILENCE_MS = 1200;
 const MAX_MS = 45000;
 const NO_SPEECH_MS = 20000;
 const PRE_ROLL_MS = 300;   // keep a little audio from before speech was detected (first syllable)
-const MANUAL_MAX_MS = 10 * 60 * 1000;   // manual mode: past this it sends by itself
 const MANUAL_PREROLL_MS = 1000;         // manual mode: quiet kept before a piece's first speech
 const PIECE_SOFT_MS = 20000;            // manual mode: a long piece is cut at its next quiet block…
 const PIECE_HARD_MS = 28000;            // …or here regardless (the transcriber takes ≤ 60 s)
@@ -93,8 +92,7 @@ function createMic({ onLevel = () => {} } = {}) {
       } else {
         // not talking yet: keep only the pre-roll window
         if (L.blocks.length > 20) L.blocks.splice(0, L.blocks.length - 20);
-        if (L.manual) { if (L.elapsed > MANUAL_MAX_MS) finish({ tail: null }); }
-        else if (L.elapsed > NO_SPEECH_MS) finish(null);
+        if (L.elapsed > NO_SPEECH_MS) finish(null);
       }
       return;
     }
@@ -126,7 +124,6 @@ function createMic({ onLevel = () => {} } = {}) {
       L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
       try { L.onSegment && L.onSegment(seg); } catch (_) {}
     }
-    if (L.elapsed > MANUAL_MAX_MS) finish({ tail: L.speaking ? samples(L) : null });
   }
 
   function samples(L) {

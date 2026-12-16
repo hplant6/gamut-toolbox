@@ -73,6 +73,11 @@ function themePalette(el) {
   };
 }
 
+// No words for this long and the mic mutes itself, so it isn't left open to the room. Words, not
+// sound: a room is never silent. Something being said right then gets a little longer.
+const IDLE_MUTE_MS = 2 * 60 * 1000;
+const IDLE_GRACE_MS = 30 * 1000;
+
 const LABEL = {
   starting: 'Starting',
   listening: 'Listening',
@@ -140,6 +145,39 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (viz) viz.stop();
     viz = null;
     panel.classList.remove('viz3d');
+  }
+
+  // The talking head (head.mjs), when its model is on this machine: up in the ring's place while
+  // Claude works, speaks or asks. Loaded on the first open, after the visualizer; until it's
+  // ready (or without it) the ring stays.
+  let head = null, headLoad = 0;
+  let headTurn = false;   // it's Claude's turn: working, speaking, asking (and while your answer to it is transcribed)
+  const headUp = () => !!head && headTurn && voice.settings().talkingHead;
+  async function startHead() {
+    const mine = ++headLoad;
+    if (!voice.settings().talkingHead || !window.loadTalkingHead) return;
+    try {
+      const bytes = await ipcRenderer.invoke(IPC.VOICE_HEAD);
+      if (!bytes || mine !== headLoad) return;
+      const { createHead } = await window.loadTalkingHead();
+      const made = await createHead(panel, {
+        model: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        state: () => ({ mood: phase === 'transcribing' ? 'working' : phase, up: headUp(), mouth: voice.speakingMouth() }),
+      });
+      if (mine !== headLoad) { made.dispose(); return; }   // voice mode closed meanwhile
+      head = made;
+      paintHead();
+    } catch (e) { console.warn('[voice] the talking head:', e); }
+  }
+  function stopHead() {
+    headLoad++;
+    if (head) head.dispose();
+    head = null;
+    paintHead();
+  }
+  function paintHead() {
+    if (phase !== 'transcribing') headTurn = phase === 'working' || phase === 'speaking' || phase === 'asking';
+    panel.classList.toggle('head-up', headUp());
   }
 
   // The ring's outer pulse follows the same level (smoothed by the wave).
@@ -222,7 +260,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   });
   heardEl.addEventListener('keydown', (e) => {
     if (!phrasesEditable() || !e.target.classList?.contains('vp-phrase')) return;
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.blur(); convo.tap(); }   // Enter sends, as elsewhere
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.blur(); tap(); }   // Enter sends, as elsewhere
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.target.blur(); }  // Esc leaves editing
   });
   // Scrolls when it outgrows the box; the fade at the bottom shows only while there's more below.
@@ -231,14 +269,51 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   }
   heardEl.addEventListener('scroll', paintHeardScroll, { passive: true });
 
+  // Muting itself when nobody's talking to it (IDLE_MUTE_MS).
+  let autoMuted = false, quietSince = 0, soundAt = 0;
+  function setMuted(v, auto = false) {
+    muted = v; autoMuted = v && auto;
+    quietSince = performance.now();
+    convo.setMuted(v);
+    paint({});
+  }
+  setInterval(() => {
+    if (!on || muted || !(phase === 'listening' || phase === 'asking')) return;
+    const now = performance.now(), quiet = now - quietSince;
+    if (mic.heardSpeech()) soundAt = now;
+    if (quiet < IDLE_MUTE_MS) return;
+    // Something's being said, or was just now and is still being transcribed: see if it's words.
+    if (now - soundAt < 3000 && quiet < IDLE_MUTE_MS + IDLE_GRACE_MS) return;
+    mic.clear();   // the noise in progress isn't a phrase
+    sfx.play('micToggle');
+    setMuted(true, true);
+  }, 1000);
+  // Send, from the ring, the button, Enter or a headset: if the mic had muted itself it comes back
+  // on too, and with nothing said yet that's all it does.
+  function tap() {
+    quietSince = performance.now();
+    if (autoMuted) {
+      sfx.play('micToggle');
+      setMuted(false);
+      if (!shown.length && !attachments().length && !figmaLinks.length) return;
+    }
+    convo.tap();
+  }
+
+  let note = '', noteUntil = 0;
   function paint(p = {}) {
+    // The quiet is counted from when it starts listening to you, and again from each phrase.
+    if ((p.phase === 'listening' || p.phase === 'asking') && !/^(listening|asking|transcribing)$/.test(phase)) quietSince = performance.now();
+    if (p.pieces && p.pieces.length) quietSince = performance.now();
     if (p.phase) phase = p.phase;
     panel.dataset.phase = phase;
+    paintHead();
     let text = LABEL[phase] || '';
     if (phase === 'listening' && manual()) text = 'Listening · tap to send';
-    if ((phase === 'listening' || phase === 'asking') && muted) text = 'Mic off · tap the mic to talk';
+    if ((phase === 'listening' || phase === 'asking') && muted) text = autoMuted ? 'Mic off, it was quiet · tap to talk' : 'Mic off · tap the mic to talk';
     if (phase === 'failed' && p.error) text = 'Problem: ' + p.error;
-    if (p.note) text = p.note;
+    if (p.note) { note = p.note; noteUntil = performance.now() + 3000; }
+    if (p.note || (p.speaking && performance.now() < noteUntil)) text = note;   // long enough to read, though you've started talking again
     if (p.download) text = p.download;
     label.textContent = text;
     let icon = ICON.mic;
@@ -373,6 +448,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     paint({ phase: 'starting' });
     wave.start();
     startViz();
+    startHead();
     if (!ringRaf) ringRaf = requestAnimationFrame(ringLoop);
 
     // The voice + the ears, downloaded on first use (with progress on the label).
@@ -399,11 +475,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function exit() {
     if (!on) return;
     on = false;
+    if (autoMuted) setMuted(false);   // next time starts with the mic on
     ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });
     convo.stop();
     mic.close();
     wave.stop();
     stopViz();
+    stopHead();
     cancelAnimationFrame(ringRaf); ringRaf = 0;
     voice.setVoiceModeSession(null);
     sessionId = null;
@@ -423,7 +501,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function showToastSafe(t) { try { (window.showToast || (() => {}))(t, { duration: 4000 }); } catch (_) {} }
 
   btn.addEventListener('click', () => (on ? exit() : enter()));
-  endBtn.addEventListener('click', () => { if (phase === 'listening' || phase === 'asking') convo.tap(); });
+  endBtn.addEventListener('click', () => { if (phase === 'listening' || phase === 'asking') tap(); });
   replayBtn?.addEventListener('click', () => convo.replay());
 
   // Images dropped on voice mode: the composer's own drop (renderer.js) attaches them to the
@@ -461,7 +539,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   }
   // After the composer's drop handler has added them.
   area.addEventListener('drop', () => { if (on) setTimeout(paintAttach, 0); });
-  ring.addEventListener('click', () => convo.tap());
+  ring.addEventListener('click', tap);
   stopBtn.addEventListener('click', stopAgent);
   clearBtn.addEventListener('click', () => { sfx.play('denied'); convo.clear(); });
   // Headset buttons (media keys, held by main while voice mode is on): one press = Send (or skip
@@ -469,7 +547,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });   // a reload mid-voice-mode left them held
   ipcRenderer.on(IPC.VOICE_MEDIA_KEY, (_, { action } = {}) => {
     if (!on) return;
-    if (action === 'send') convo.tap();
+    if (action === 'send') tap();
     else if (action === 'clear' && !clearBtn.hidden) { sfx.play('denied'); convo.clear(); }
   });
   // Keyboard, like the headset: Enter = Send (or skip what it's saying), Escape = Clear.
@@ -485,7 +563,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (e.key === 'Enter') {
       if (!(phase === 'listening' || phase === 'asking' || phase === 'speaking')) return;
       e.preventDefault();   // also stops a focused footer button from clicking itself
-      convo.tap();
+      tap();
     } else if (!clearBtn.hidden) {
       e.preventDefault();
       sfx.play('denied'); convo.clear();
@@ -536,7 +614,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     document.addEventListener('click', (e) => { if (!figmaPop.contains(e.target) && e.target !== figmaBtn) closeFigma(); });
     window.addEventListener('resize', () => { if (figmaPop.classList.contains('open')) placeOver(figmaPop, figmaBtn); });
   }
-  muteBtn.addEventListener('click', () => { sfx.play('micToggle'); muted = !muted; convo.setMuted(muted); paint({}); });
+  muteBtn.addEventListener('click', () => { sfx.play('micToggle'); setMuted(!muted); });
 
   // ── chat events (from renderer.js) ─────────────────────────────────
   const mine = (s) => on && s && s.id === sessionId;

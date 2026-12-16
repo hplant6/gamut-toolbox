@@ -4292,10 +4292,10 @@ html, body {
 #voice-panel { display: none; --vp-color: var(--spec-text); }
 #ui-input-area.voice-on #voice-panel:not([hidden]) {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 10px 14px 12px;
+  padding: 34px 14px 12px;   /* top: the label's row (it's in the corner, out of the flow) */
   position: relative;   /* the 3D visualizer (.vp-viz) fills the whole panel, behind its text */
 }
-#voice-panel > :not(.vp-viz) { position: relative; z-index: 1; }
+#voice-panel > :where(:not(.vp-viz, .vp-head)) { position: relative; z-index: 1; }
 /* The label and what you said sit on the visualizer: a dark pill each (the theme's darkest
    shade), so they read over its brightest middle — which is the label's own colour. */
 #voice-panel > .vp-label, #voice-panel .vp-phrase {
@@ -4303,6 +4303,8 @@ html, body {
   border-radius: 999px; padding: 2px 9px;
 }
 #voice-panel .vp-phrase { border-radius: 8px; }
+/* The state sits in the upper-left corner, over the volume icon's: the middle is the head's (or the ring's). */
+#voice-panel > .vp-label { position: absolute; top: 10px; left: 8px; max-width: calc(100% - 16px); z-index: 2; text-align: left; }
 /* A file dragged over voice mode: the panel says it will take it */
 #ui-input-area.voice-on.drag-over #voice-panel { outline: 1.5px dashed color-mix(in srgb, var(--spec-graph-2, var(--spec-accent)) 70%, transparent); outline-offset: -6px; }
 /* Images dropped in, waiting to go with the next send */
@@ -4348,9 +4350,8 @@ html, body {
 .vp-loader i:nth-child(1) { animation-delay: -0.3s; } .vp-loader i:nth-child(2) { animation-delay: -0.15s; } .vp-loader i:nth-child(4) { animation-delay: -0.45s; }
 @keyframes vp-bars { 0%, 100% { height: 5px; } 50% { height: 15px; } }
 .vp-label {
-  position: relative; top: 10px; z-index: 1;
   font-family: var(--font-title); font-stretch: 112.5%; font-weight: 600; font-size: 10px; letter-spacing: 0.06em;
-  text-transform: uppercase; color: var(--vp-color); text-align: center;
+  text-transform: uppercase; color: var(--vp-color);
 }
 /* Live transcript under the ring: one phrase per block, newest on top, older ones pushed down and
    fading into the background toward the footer. The area keeps its height so the ring never jumps. */
@@ -6594,3 +6595,10 @@ button.cued-e-build { color: var(--spec-accent); border-color: var(--accent-bord
 .vp-viz { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: opacity 0.5s ease; }
 .vp-viz.ready { opacity: 1; }
 #voice-panel.viz3d .vp-wave { opacity: 0; }
+/* The talking head (src/voice/head.mjs): over the visualizer, under the text. While it's up the
+   ring is unseen but still there, grown to the head's size: clicking the head skips or answers. */
+.vp-head { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.vp-ring > * { transition: opacity 0.25s; }
+#voice-panel.head-up .vp-ring > * { opacity: 0; }
+#voice-panel.head-up .vp-ring, #voice-panel.head-up .vp-ring:hover:not(:disabled) { background: transparent; border-color: transparent; box-shadow: none; }
+#voice-panel.head-up .vp-ring::after { content: ''; position: absolute; inset: -40px -50px -70px; }

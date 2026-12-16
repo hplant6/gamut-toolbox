@@ -40,7 +40,7 @@ function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}
     if (!file) { current = null; done(item, false); pump(); return; }
     prefetch(queue[0]);   // get the next one ready while this one plays
     let handle;
-    try { handle = play(file, volume); } catch (err) { onError(err, item); release(file); current = null; done(item, false); pump(); return; }
+    try { handle = play(file, volume, item.text); } catch (err) { onError(err, item); release(file); current = null; done(item, false); pump(); return; }
     current.handle = handle;
     try { await handle.done; } catch (_) {}
     release(file);

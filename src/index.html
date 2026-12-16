@@ -1650,6 +1650,7 @@
         <div class="ua-field"><span class="ua-flabel">Start with the project name</span><button id="voice-say-project" class="vt-switch" role="switch" aria-checked="false" title="“mono: …” — and the chat name when a project has several"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Quiet for the chat on screen</span><button id="voice-quiet-watching" class="vt-switch" role="switch" aria-checked="false" title="Skip updates from the chat you’re looking at while Gamut is focused (approvals still speak)"><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field"><span class="ua-flabel">Voice mode: send when I pause</span><button id="voice-send-on-pause" class="vt-switch" role="switch" aria-checked="false" title="Off: nothing is sent until you tap the mic ring, so you can pause to think. On: a pause of about a second sends what you said."><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
+        <div class="ua-field" id="voice-head-field" hidden><span class="ua-flabel">Voice mode: talking head</span><button id="voice-head" class="vt-switch" role="switch" aria-checked="false" title="A 3D head that speaks Claude’s replies, in the mic ring’s place. Off: the ring stays."><span class="vt-knob"><span class="vt-well"><span class="vt-led"></span></span></span></button></div>
         <div class="ua-field">
           <label class="ua-flabel" for="voice-summaries">Summaries from</label>
           <select id="voice-summaries" class="ua-select">
@@ -1776,6 +1777,9 @@
     <img id="img-lightbox-img" alt="" />
   </div>
 
+  <!-- Voice mode's talking head (src/voice/head.mjs), loaded only when it's wanted: three's model loader is an ES module -->
+  <script type="importmap">{ "imports": { "three": "../node_modules/three/build/three.module.js", "three/examples/jsm/": "../node_modules/three/examples/jsm/" } }</script>
+  <script>window.loadTalkingHead = () => import('./voice/head.mjs');</script>
   <script src="renderer.js"></script>
 </body>
 </html>

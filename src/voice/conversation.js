@@ -21,6 +21,14 @@ const YES = /^(yes|yeah|yep|yup|sure|ok(ay)?|allow( it)?|approve[d]?|go( ahead)?
 const NO = /^(no|nope|nah|deny|don'?t|do not|stop|cancel|reject)\b/i;
 const STOP = /^(stop|cancel|halt|never ?mind|abort)\b[.!]*$/i;
 
+// Longest recording kept to try again (16 kHz samples): 15 s, well inside what the recogniser takes.
+const UNCLEAR_MAX = 16000 * 15;
+function joinSamples(a, b) {
+  const out = new Float32Array(a.length + b.length);
+  out.set(a); out.set(b, a.length);
+  return out;
+}
+
 function createConversation(deps) {
   const {
     mic,                 // { listen({onStart}) → Promise<samples|null>, finishNow(), cancel(), setMuted(b) }
@@ -49,6 +57,9 @@ function createConversation(deps) {
   let clearGen = 0;       // bumps on clear(): transcriptions still on their way are dropped
   let tapped = false;     // the last listen ended on a tap (Send / the ring), not on its own
 
+  let unclear = null;     // tap-to-send: the last recording a tap got no words from; tried again with what follows
+  let miss = '';          // why the last tap had nothing to send (shown, so a tap never just does nothing)
+
   const joinPieces = () => pieces.map((t) => String(t).trim()).filter(Boolean).join(' ');
   const set = (p, extra = {}) => { phase = p; onPhase({ phase, heard, ...extra }); };
 
@@ -67,13 +78,22 @@ function createConversation(deps) {
   // Tap to send: listen until the tap, transcribing each phrase as it ends.
   async function listenManual(myRun) {
     pieces = [];
+    miss = '';
+    let failed = '', lost = null;
     let chain = Promise.resolve();
     const addSeg = (seg) => {
       const g = clearGen;
       chain = chain.then(async () => {
+        // The recogniser sometimes hears no words in a short or clipped recording: one a tap got
+        // nothing from goes in front of the next, so its words aren't lost.
+        const before = unclear;
+        unclear = null;
+        const clip = before ? joinSamples(before, seg) : seg;
         let t = '';
-        try { t = String(await transcribe(seg) || '').trim(); } catch (_) { t = ''; }
-        if (myRun !== run || g !== clearGen || !t) return;
+        try { t = String(await transcribe(clip) || '').trim(); failed = ''; } catch (e) { failed = String((e && e.message) || e); }
+        if (myRun !== run || g !== clearGen) return;
+        if (!t) { lost = clip; return; }
+        lost = null;
         pieces.push(t);
         heard = joinPieces();
         onPhase({ phase, heard, pieces: [...pieces], live: true });
@@ -86,6 +106,10 @@ function createConversation(deps) {
     await chain;
     if (myRun !== run) return null;
     const text = joinPieces();
+    if (!text) {
+      miss = failed ? `Couldn’t transcribe that: ${failed}` : lost ? 'Didn’t catch that · say a bit more' : 'Nothing heard yet · is the right mic on?';
+      if (lost && lost.length <= UNCLEAR_MAX) unclear = lost;
+    }
     pieces = []; heard = '';
     if (phase === 'transcribing') set('listening', { heard: '', live: true });
     return text;
@@ -108,6 +132,7 @@ function createConversation(deps) {
           // Sent with nothing said, but images dropped in: they go on their own. (Only on a tap:
           // a stretch of silence never sends anything.)
           if (wasTapped && phase === 'listening' && hasAttachments()) { send(''); set('working', { sent: '' }); }
+          else if (wasTapped && phase === 'listening' && miss) onPhase({ phase, heard, note: miss });
           continue;
         }
         if (phase === 'asking' && pendingAsk) { onAnswer(text); continue; }
@@ -160,6 +185,7 @@ function createConversation(deps) {
   return {
     start() {
       run++;
+      unclear = null;
       heard = held = ''; pendingAsk = null;
       set('listening');
       loop(run);
@@ -224,7 +250,7 @@ function createConversation(deps) {
     // Throw away what's been heard and not sent yet (and anything held while the agent works).
     clear() {
       clearGen++;
-      pieces = []; heard = ''; held = '';
+      pieces = []; heard = ''; held = ''; unclear = null;
       if (mic.clear) mic.clear();
       onPhase({ phase, heard: '', held: '', live: true });
     },

@@ -258,6 +258,7 @@ const IPC = Object.freeze({
   VOICE_SUMMARIZE: 'voice-summarize',               // invoke { kind: speak|announce, reply, steps, backend, apiKey } → { text, via }
   VOICE_WARM: 'voice-warm',                         // voice mode opening: load the ears + the local summary model
   VOICE_MIC_ACCESS: 'voice-mic-access',             // invoke → true when the OS lets us use the microphone (macOS asks)
+  VOICE_HEAD: 'voice-head',                         // invoke → the talking head's model (<userData>/voice/head.glb) as bytes, or null
   VOICE_MEDIA_KEYS: 'voice-media-keys',               // send { on } → main holds the media keys (headset buttons) while voice mode is on
   VOICE_MEDIA_KEY: 'voice-media-key',                 // main → renderer: { action: 'send' | 'clear' } from a headset/media key
   LOOPS_FOCUS: 'loops-focus',                       // renderer → main: { name } — open that loop's card in the Loops view

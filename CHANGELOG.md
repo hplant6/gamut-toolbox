@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **A talking head in voice mode.** With a head model at `voice/head.glb` in Gamut's data folder, a 3D head slides up in the mic ring's place while Claude works, speaks or asks: it blinks, looks about, thinks, and its mouth follows the words. Click it to skip. The model isn't included with Gamut; Settings → Voice has a switch for it when one is there.
+
+### Changed
+- **Voice mode's mic turns itself off after 2 minutes without a word**, so it isn't left listening to the room. Tap the ring or the mic, or press Enter or the headset button, to talk again; what you'd already said stays.
+- **Voice mode's state label sits in the panel's upper-left corner.**
+
+### Fixed
+- **Tap-to-send never sends by itself.** After 10 minutes of listening it used to send whatever it had heard, background talk included. Now only Send, the ring, Enter or the headset button does.
+- **Sending in voice mode no longer does nothing without a word.** When no words were recognised, Enter and Send dropped the recording and went on listening as if nothing had been pressed. Now the label says why (nothing heard, not caught, or the transcription error), and the recording is tried again together with what you say next.
+
 ## [1.32.0] - 2026-12-08
 
 ### Added
