@@ -3366,6 +3366,7 @@ function voiceDescribe(s) {
 // A chat's turn ended: hand its record to voice mode (if it's the chat you're talking to)
 // or to the announcer (everything else).
 function voiceTurnEnded(s) {
+  window.__design?.turnEnded(s);
   const turn = s._turn || { texts: [], steps: [] };
   s._turn = null;
   const reply = turn.texts[turn.texts.length - 1] || '';
@@ -6682,6 +6683,7 @@ const TAB_TYPES = {
   console:   { label: 'Console' },
   storybook: { label: 'Storybook' },
   loops:     { label: 'Loops' },   // Loopdeck — every PR loop + what needs you (main starts it on open)
+  design:    { label: 'Design' },  // the design canvas (src/design/canvas.js; an HTML panel: no native view)
   cued:      { label: 'Cued' },    // the Companion app's to-do list (an HTML panel: no native view)
 };
 const LOOPDECK_URL = 'http://localhost:4777/?gamut=1';   // keep in sync with main.js
@@ -6755,6 +6757,7 @@ function activateViewTab(tabId, silent = false) {
   const isStorybook = tab.type === 'storybook';
   const isConsole   = tab.type === 'console';
   const isCued      = tab.type === 'cued';
+  const isDesign    = tab.type === 'design';
   tabBar.style.display             = isProject   ? '' : 'none';
   rightSb.style.display            = isStorybook ? 'flex' : 'none';
   window.__renderSbTab?.();   // show/hide the Storybook instance bar for this tab (set by the sb section)
@@ -6763,13 +6766,19 @@ function activateViewTab(tabId, silent = false) {
   const cuedPanel = document.getElementById('cued-panel');
   if (cuedPanel) cuedPanel.style.display = isCued ? 'flex' : 'none';
   if (isCued) window.__onCuedShown?.();
+  const designPanel = document.getElementById('design-panel');
+  if (designPanel) {
+    const was = designPanel.style.display === 'flex';
+    designPanel.style.display = isDesign ? 'flex' : 'none';
+    if (isDesign) window.__design?.shown(); else if (was) window.__design?.hidden();
+  }
   consoleDrawer?.sync();   // drawer layout: shows the console under the page while Browser is active
   setProjectToolsVisible(isProject || isStorybook, !silent);   // pick tools also apply to the Storybook preview
   // The Console and Loops panels have no live web page, so none of the page tools
   // apply — hide every always-visible pick tool there. `disabled` also blocks their
   // Alt-hotkeys. No live page → hide the whole tool rail (not just its buttons), so the
   // divider grips close the gap and the corner fillets vanish.
-  const noPageTools = isConsole || isCued || tab.type === 'loops';
+  const noPageTools = isConsole || isCued || isDesign || tab.type === 'loops';
   document.getElementById('toolbar')?.classList.toggle('no-page-tools', noPageTools);
   document.querySelectorAll('#toolbar > .pick-btn').forEach(b => {
     b.style.display = noPageTools ? 'none' : '';
@@ -6784,6 +6793,7 @@ function activateViewTab(tabId, silent = false) {
   // The tool rail shows/hides with the view → reposition the active chat's scroll button.
   const _sess = sessions.get(activeId);
   if (_sess && _sess.type === 'acp') updateScrollBtn(_sess.msgsEl, _sess.scrollBtnEl);
+  window.__projectTabs?.viewChanged(isDesign);   // the lit tab is the design's, or the project's
 }
 window.addEventListener('resize', () => {
   const s = sessions.get(activeId);
@@ -6815,7 +6825,7 @@ function alignTabIconGaps() {
 // have their own buttons (the Storybook icon in the address bar, the Views-bar switch — Browser / Loops / Storybook
 // bar), so the only thing that can show here is the Console when it's laid out as a tab: a
 // labelled chip with ✕ back to the Browser while it's up.
-const PILL_VIEW_TYPES = new Set(['loops', 'storybook', 'cued']);
+const PILL_VIEW_TYPES = new Set(['loops', 'storybook', 'design', 'cued']);
 const CHIP_CLOSE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>';
 function showBrowserView() {
   const b = tabsConfig.find(t => t.type === 'project');
@@ -6936,6 +6946,17 @@ function paintLoopsPill() {
   window.__pollLoops = pollLoops;
   pollLoops();
 })();
+
+// ── Design canvas (src/design/canvas.js; each canvas is a tab, src/project-tabs.js) ──────────────────────────────
+window.__design = require('./design/canvas').init({
+  getSession: () => sessions.get(activeId),
+  send: (text, display) => routeToActiveSession(text, display),
+  toast: (t) => showToast(t, { duration: 5000 }),
+  isShown: () => tabsConfig.find(t => t.id === activeViewTabId)?.type === 'design',
+  picker: () => sharedColorPicker,
+  onTitle: (canvas, title) => window.__projectTabs?.designTitled(canvas, title),
+  onPending: () => window.__projectTabs?.render(),
+});
 
 // ── Cued: the Companion app's to-do list ─────────────────────────────
 // Fourth segment of the Views-bar switch. Main keeps the list in sync with the relay (through
@@ -15274,6 +15295,13 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     activate: (id) => activateProjectById(id),
     // Clicking a project tab while Loops or Storybook is up goes back to the Browser.
     tabClicked: () => { const t = tabsConfig.find(x => x.id === activeViewTabId); if (t && PILL_VIEW_TYPES.has(t.type)) showBrowserView(); },
+    // A design's tab: the canvas fills the right side, next to the project's chat.
+    showDesignView: () => {
+      const t = tabsConfig.find(x => x.type === 'design');
+      if (t && t.id !== activeViewTabId) activateViewTab(t.id);
+      if (panelCollapsed && activePane === 'chat') userSetPane(null);
+    },
+    toast: (t) => showToast(t, { duration: 5000 }),
     pauseProject: (p) => pauseProjectServers(p),
     sessionsOf: (pid) => [...sessions.values()].filter(s => s.projectId === pid),
     newProject: () => window.__createNewProject?.(),

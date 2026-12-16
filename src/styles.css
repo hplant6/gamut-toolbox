@@ -324,7 +324,8 @@ html, body {
 }
 #pt-actions { display: flex; align-items: center; align-self: stretch; gap: 6px; padding-top: 8px; flex-shrink: 0; }
 #pt-actions #btn-mission,
-#pt-actions #btn-new-project { width: 30px; height: 30px; }
+#pt-actions #btn-new-project,
+#pt-actions #btn-new-design { width: 30px; height: 30px; }
 #project-tabs {
   display: flex; align-items: flex-start; gap: 2px; height: 100%;
   padding: 0 16px;                         /* room for the end tabs' curved shoulders — the scroller clips anything outside it */
@@ -370,6 +371,10 @@ html, body {
 .project-tab[data-state="error"]   .pt-dot { background: var(--danger); }
 .project-tab[data-state="working"] .pt-dot { background: var(--spec-text-dim); animation: pt-pulse 1.1s ease-in-out infinite; }
 @keyframes pt-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+/* A design's tab: the design icon, and the dot only when it has something to say */
+.pt-icon { flex: 0 0 auto; display: inline-flex; opacity: 0.8; }
+.project-tab.design[data-state="idle"] .pt-dot { display: none; }
+.pt-name[contenteditable] { overflow: visible; min-width: 20px; color: var(--spec-text); outline: none; cursor: text; user-select: text; }
 /* Servers-up mark: a small hollow ring after the name. */
 .pt-srv { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--success); opacity: 0.85; }
 .pt-close {
@@ -441,7 +446,8 @@ html, body {
 
 /* Mission Control button — round, pairs with the project pill */
 #btn-mission,
-#btn-new-project {
+#btn-new-project,
+#btn-new-design {
   -webkit-app-region: no-drag; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   width: 34px; height: 34px;
@@ -449,9 +455,11 @@ html, body {
   color: var(--text); cursor: pointer; transition: background 0.1s;
 }
 #btn-mission:hover,
-#btn-new-project:hover { background: var(--spec-structural); }   /* shade 3 on hover */
+#btn-new-project:hover,
+#btn-new-design:hover { background: var(--spec-structural); }   /* shade 3 on hover */
 #btn-mission svg,
-#btn-new-project svg { opacity: 0.85; }
+#btn-new-project svg,
+#btn-new-design svg { opacity: 0.85; }
 #btn-project .ps-chev { display: inline-flex; opacity: 0.5; transition: transform 0.15s; }
 #project-switch.open #btn-project .ps-chev { transform: rotate(180deg); }
 

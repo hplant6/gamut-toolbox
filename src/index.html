@@ -6,6 +6,7 @@
   <title>Gamut Toolbox</title>
   <!-- Fonts are bundled locally in src/fonts/ (see @font-face in styles.css) — no CDN, fully offline -->
   <link rel="stylesheet" href="styles.css?v=6" />
+  <link rel="stylesheet" href="design/design.css" />
   <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css" />
 </head>
 <body>
@@ -56,6 +57,9 @@
       </button>
       <button id="btn-new-project" title="New project, or reopen one in a tab">
         <svg width="16" height="16" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 3.75v10.5M3.75 9h10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <button id="btn-new-design" title="New design, or reopen one in a tab" aria-label="New design">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M5 6h5M14 6h5M14 7.2c4 .9 7 4.5 7 8.8M3 16c0-4.3 3-7.9 7-8.8"/><circle cx="3" cy="6" r="2"/><circle cx="21" cy="6" r="2"/><rect x="10" y="4" width="4" height="4"/><rect x="1" y="16" width="4" height="4"/><rect x="19" y="16" width="4" height="4"/></svg>
       </button>
     </div>
     <!-- Grows with the right-hand spacer so the tabs sit at the bar's centre (centerProjectTabs) -->
@@ -1054,6 +1058,52 @@
       </div>
 
       <!-- Cued — the Companion phone app's to-do list (Personal / Work), synced through the relay -->
+      <!-- Design canvas (src/design/canvas.js) -->
+      <div id="design-panel">
+        <div id="ds-toolbar">
+          <button id="ds-layers-btn" type="button" class="ds-btn ds-needs-project" aria-pressed="false" title="Show what the artboard is made of">Layers</button>
+          <button id="ds-add-page" type="button" class="ds-btn ds-needs-project" title="Copy the page that’s open in the Browser onto the canvas, at the size picked below">Bring in page</button>
+          <button id="ds-add-svg" type="button" class="ds-btn ds-needs-project" title="Place SVGs or images (or drop or paste them on the canvas)">Add SVG</button>
+          <input id="ds-file" type="file" accept=".svg,image/*" multiple hidden/>
+          <span class="ds-spacer"></span>
+          <div id="ds-sel" class="ds-group" hidden>
+            <span id="ds-sel-name"></span>
+            <button id="ds-dup" type="button" class="ds-btn" title="Duplicate (Ctrl+D)">Duplicate</button>
+            <button id="ds-del" type="button" class="ds-btn" title="Delete (Del)">Delete</button>
+          </div>
+          <div class="ds-group">
+            <button id="ds-zoom-out" type="button" class="ds-btn" title="Zoom out (−)" aria-label="Zoom out">−</button>
+            <button id="ds-zoom" type="button" class="ds-btn" title="Actual size (0)">100%</button>
+            <button id="ds-zoom-in" type="button" class="ds-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+            <button id="ds-fit" type="button" class="ds-btn" title="Show everything (Shift+1)">Fit</button>
+          </div>
+        </div>
+        <div id="ds-view" tabindex="0" aria-label="Design canvas">
+          <div id="ds-world">
+            <div id="ds-hover" hidden></div>
+            <div id="ds-item" hidden><div class="ds-grip e" data-grip="e"></div><div class="ds-grip s" data-grip="s"></div><div class="ds-grip" data-grip="es"></div></div>
+            <div id="ds-guides"></div>
+          </div>
+          <div id="ds-layers" class="ds-dock" role="tree" aria-label="Layers" hidden></div>
+          <div id="ds-props" class="ds-dock" aria-label="Properties" hidden></div>
+          <div id="ds-empty"><div id="ds-empty-title"></div><div id="ds-empty-text"></div></div>
+        </div>
+        <div id="ds-prompt">
+          <textarea id="ds-ask" rows="1" spellcheck="true" aria-label="What to design"></textarea>
+          <div class="ds-seg" role="group" aria-label="Screen size">
+            <button type="button" class="ds-opt" data-ds-size="desktop" title="1440 × 900">Desktop</button>
+            <button type="button" class="ds-opt" data-ds-size="tablet" title="834 × 1112">Tablet</button>
+            <button type="button" class="ds-opt" data-ds-size="phone" title="390 × 844">Phone</button>
+          </div>
+          <div class="ds-seg" role="group" aria-label="How many versions">
+            <button type="button" class="ds-opt" data-ds-count="1" title="One version">1</button>
+            <button type="button" class="ds-opt" data-ds-count="2" title="Two versions">2</button>
+            <button type="button" class="ds-opt" data-ds-count="3" title="Three versions">3</button>
+          </div>
+          <button id="ds-send" type="button" class="ds-btn">Design</button>
+        </div>
+      </div>
+
       <div id="cued-panel">
         <div id="cued-toolbar">
           <div id="cued-cats" role="group" aria-label="List">

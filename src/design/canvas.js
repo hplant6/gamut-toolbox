@@ -1,0 +1,819 @@
+// Design canvas — the Design tab (docs/design-canvas.md). An endless surface of artboards, each
+// an HTML file in <project>/designs/<canvas>/ (src/design/store.js keeps the files). The chat's
+// agent draws them; the prompt bar asks it to, and they appear as they're written.
+//
+// Artboards are shown in <iframe sandbox="allow-same-origin"> WITHOUT allow-scripts, and that has
+// to stay so: this window has Node, and a same-origin frame that could run scripts could reach it.
+// Same-origin is what lets us look inside (which icon is under the pointer).
+//
+// Edits are made to the artboard's source (parsed, changed, written back), never to a copy read
+// out of the live frame; the frame is only nudged to match so nothing flashes.
+
+const { ipcRenderer } = require('electron');
+const { IPC } = require('../ipc-channels');
+const { SIZES, GAP, ROW_GAP } = require('./store');
+const { placeable } = require('./svg');
+const N = require('./node');
+const inspector = require('./inspector');
+const layersList = require('./layers');
+
+const LS = 'cathode-design';
+const MIN_K = 0.04, MAX_K = 8;
+const DRAG = 4;              // px before a press is a drag
+const SNAP = 6;              // px on screen
+const TINY = 10;             // px on screen: smaller than this, a click means what it's in
+const DOCK = { layers: 208, props: 228 };   // as in design.css
+const IMAGE_MAX = 15 * 1024 * 1024;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const load = () => { try { return JSON.parse(localStorage.getItem(LS) || '{}') || {}; } catch (_) { return {}; } };
+
+// Each canvas is a tab in the app bar (src/project-tabs.js), which says which one to open().
+// deps: getSession() → the chat on screen, send(text, display) → to it, toast(text), isShown() → the panel is up,
+//       picker() → Gamut's colour picker, onTitle(canvas, title), onPending() → what a canvas is waiting for has changed
+function init({ getSession, send, toast, isShown, picker = () => null, onTitle = () => {}, onPending = () => {} }) {
+  const $ = (id) => document.getElementById(id);
+  const panel = $('design-panel');
+  if (!panel) return null;
+  const view = $('ds-view'), world = $('ds-world'), ask = $('ds-ask'), sendBtn = $('ds-send');
+
+  let dir = '', canvas = '', base = '', title = '';
+  const boards = new Map();      // id → { id, name, x, y, w, h, html, stamp, el, frame, next }
+  const waiting = new Map();     // dir|canvas → its ghosts: they outlive a look at another tab
+  let ghosts = new Map();        // id → { id, x, y, w, h, el, sid }: asked for, not written yet
+  const sel = new Set();
+  let node = null;               // { board, path, tag, cls }: the element picked inside an artboard (src/design/node.js)
+  let typing = null;             // { b, el, before, end() }: text being typed over
+  let dirty = null;              // { b, el }: shown changed, not saved yet
+  let cam = { x: 60, y: 60, k: 0.4 };
+  let undo = [], redo = [];      // { undo, redo? }
+  let prefs = load();
+  let size = SIZES[prefs.size] ? prefs.size : 'desktop', count = [1, 2, 3].includes(prefs.count) ? prefs.count : 3;
+
+  const savePrefs = (p) => { prefs = { ...prefs, ...p }; try { localStorage.setItem(LS, JSON.stringify(prefs)); } catch (_) {} };
+  async function call(op, args = {}) {
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op, dir, canvas, ...args });
+    if (r && r.error) { toast(r.error); return null; }
+    return r;
+  }
+
+  // ── Camera ──
+  let camSave = 0;
+  function saveCam() { clearTimeout(camSave); camSave = 0; if (canvas) savePrefs({ cams: { ...prefs.cams, [dir + '|' + canvas]: cam } }); }
+  function paintCam() {
+    world.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.k})`;
+    panel.style.setProperty('--ds-k', cam.k);
+    view.style.backgroundPosition = `${cam.x}px ${cam.y}px`;
+    const step = 24 * cam.k * Math.pow(2, Math.max(0, Math.ceil(Math.log2(0.75 / cam.k))));   // the dots keep their distance
+    view.style.backgroundSize = `${step}px ${step}px`;
+    $('ds-zoom').textContent = Math.round(cam.k * 100) + '%';
+    clearTimeout(camSave);
+    if (canvas) camSave = setTimeout(saveCam, 400);
+  }
+  function zoomAt(k, cx, cy) {
+    k = clamp(k, MIN_K, MAX_K);
+    cam = { k, x: cx - (cx - cam.x) * (k / cam.k), y: cy - (cy - cam.y) * (k / cam.k) };
+    paintCam();
+  }
+  const zoomBy = (f) => zoomAt(cam.k * f, view.clientWidth / 2, view.clientHeight / 2);
+  function fit(list = [...boards.values(), ...ghosts.values()]) {
+    const left = layersOn() ? DOCK.layers : 0;
+    const W = view.clientWidth - left - DOCK.props, H = view.clientHeight;
+    if (!list.length || !W || !H) { cam = { x: 60, y: 60, k: 0.4 }; paintCam(); return; }
+    const x0 = Math.min(...list.map(b => b.x)), y0 = Math.min(...list.map(b => b.y));
+    const x1 = Math.max(...list.map(b => b.x + b.w)), y1 = Math.max(...list.map(b => b.y + b.h));
+    const pad = 48, k = clamp(Math.min((W - pad * 2) / (x1 - x0), (H - pad * 2) / (y1 - y0)), MIN_K, 1);
+    cam = { k, x: left + (W - (x1 - x0) * k) / 2 - x0 * k, y: (H - (y1 - y0) * k) / 2 - y0 * k };
+    paintCam();
+  }
+  const toWorld = (e) => { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left - cam.x) / cam.k, y: (e.clientY - r.top - cam.y) / cam.k }; };
+  const boardAt = (p) => [...boards.values()].reverse().find(b => p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h) || null;
+
+  // ── Artboards on screen ──
+  function frameHtml(html) {
+    const esc = base.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const extra = `<base href="${esc}"><style>::-webkit-scrollbar{display:none}</style>`;
+    return html.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, '').replace(/^\s*(?:<!doctype[^>]*>)?/i, (m) => (m || '<!doctype html>') + extra);
+  }
+  // The new version loads unseen over the old one and takes its place once drawn: no white flash.
+  function paintFrame(b) {
+    if (b.next) b.next.remove();
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-same-origin');   // never allow-scripts: see the top of this file
+    f.setAttribute('tabindex', '-1');
+    f.className = 'ds-frame loading';
+    b.next = f;
+    let done = false;
+    const show = () => {
+      if (done || b.next !== f) return;
+      done = true;
+      if (b.frame) b.frame.remove();
+      b.frame = f; b.next = null;
+      f.classList.remove('loading');
+      if (b.pick) { const el = f.contentDocument.querySelector(`[data-gamut-item="${b.pick}"]`); b.pick = ''; if (el) { pick(b, el); return; } }   // just placed
+      if (sel.has(b.id)) { if (node && node.board === b.id && !nodeEl()) node = null; paintSelection(); }
+    };
+    f.addEventListener('load', show);
+    setTimeout(show, 3000);       // a slow font or image doesn't hold it up
+    f.srcdoc = frameHtml(b.html);
+    b.el.querySelector('.ds-page').appendChild(f);
+  }
+  function placeEl(b) {
+    b.el.style.transform = `translate(${b.x}px, ${b.y}px)`;
+    b.el.style.width = b.w + 'px'; b.el.style.height = b.h + 'px';
+  }
+  function makeBoardEl(b) {
+    const el = document.createElement('div');
+    el.className = 'ds-board';
+    el.dataset.id = b.id;
+    el.innerHTML = '<div class="ds-name"></div><div class="ds-page"></div><div class="ds-grip" title="Drag to resize"></div>';
+    el.querySelector('.ds-name').addEventListener('dblclick', () => rename(b));
+    world.appendChild(el);
+    return el;
+  }
+  function paintSelection() {
+    for (const b of boards.values()) b.el.classList.toggle('selected', sel.has(b.id));
+    const one = sel.size === 1 ? boards.get([...sel][0]) : null;
+    const el = nodeEl();
+    panel.classList.toggle('inside', !!el);
+    $('ds-sel').hidden = !sel.size;
+    $('ds-sel-name').textContent = el ? `${N.labelOf(el)} in ${one.name}` : one ? `${one.name} · ${one.w} × ${one.h}` : `${sel.size} artboards`;
+    // The prompt bar makes new artboards, or changes the selected ones.
+    panel.classList.toggle('changing', !!sel.size);
+    ask.placeholder = el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
+    sendBtn.textContent = sel.size ? 'Change' : 'Design';
+    hover(null);
+    paintNode();
+    paintDocks();
+  }
+  const docOf = (b) => { try { return (b && b.frame && b.frame.contentDocument) || null; } catch (_) { return null; } };
+  function nodeEl() {
+    const doc = node && docOf(boards.get(node.board)), el = doc && N.atPath(doc, node.path, node.tag);
+    return el && (el.getAttribute('class') || '') === node.cls ? el : null;
+  }
+  // The element, or the page, that the properties panel is about.
+  function target() {
+    const b = sel.size === 1 ? boards.get([...sel][0]) : null, doc = docOf(b);
+    if (!doc || !doc.body) return null;
+    return node ? (nodeEl() ? { b, el: nodeEl() } : null) : { b, el: doc.body, whole: true };
+  }
+  const boxOf = (b, el) => { const r = el.getBoundingClientRect(); return { x: b.x + r.left, y: b.y + r.top, w: r.width, h: r.height }; };
+  function putBox(div, r) { div.hidden = !r; if (!r) return; div.style.transform = `translate(${r.x}px, ${r.y}px)`; div.style.width = r.w + 'px'; div.style.height = r.h + 'px'; }
+  function paintNode(dx = 0, dy = 0) {
+    const el = nodeEl(), r = el && boxOf(boards.get(node.board), el);
+    if (r) { r.x += dx; r.y += dy; }
+    putBox($('ds-item'), r);
+  }
+  function hover(h) { putBox($('ds-hover'), h && h.el && h.el !== nodeEl() ? boxOf(h.b, h.el) : null); }
+  function guides(list, b = { x: 0, y: 0 }, cls = '') {
+    $('ds-guides').innerHTML = list.map(g => `<i class="${cls}" style="left:${b.x + g.x}px;top:${b.y + g.y}px;${g.w ? `width:${g.w}px;height:calc(var(--t)/var(--ds-k))` : `height:${g.h}px;width:calc(var(--t)/var(--ds-k))`}"></i>`).join('');
+  }
+  const layersOn = () => prefs.layers === true;
+  function paintDocks() {
+    const t = target(), on = layersOn();
+    props.show(t ? t.el : null, t && t.whole ? { name: t.b.name, w: t.b.w, h: t.b.h } : false);
+    $('ds-layers').hidden = !on;
+    layersBtn.classList.toggle('active', on); layersBtn.setAttribute('aria-pressed', on);
+    if (on) layers.show(t ? docOf(t.b).body : null, node && t ? t.el : null);
+  }
+  function select(ids) {
+    if (typing) typing.end();
+    saveDirty();
+    sel.clear();
+    ids.forEach(id => boards.has(id) && sel.add(id));
+    node = null;
+    paintSelection();
+  }
+  function pick(b, el) {
+    if (typing) typing.end();
+    if (dirty && dirty.el !== el) saveDirty();
+    sel.clear(); sel.add(b.id);
+    node = { board: b.id, path: N.pathOf(el), tag: el.localName, cls: el.getAttribute('class') || '' };
+    paintSelection();
+  }
+  function pickUp() {
+    const el = nodeEl(), b = node && boards.get(node.board), up = el && el.parentElement;
+    if (up && up !== up.ownerDocument.body) pick(b, up); else select(b ? [b.id] : []);
+  }
+  function paintEmpty() {
+    const none = !boards.size && !ghosts.size;
+    $('ds-empty').hidden = !none || !canvas;
+    $('ds-empty-title').textContent = 'Nothing here yet';
+    $('ds-empty-text').textContent = 'Describe what you want below and Claude draws it here. You can also bring in the page that’s open in the Browser, or drop in an SVG.';
+    ask.disabled = sendBtn.disabled = !canvas;
+    panel.querySelectorAll('.ds-needs-project').forEach(b => { b.disabled = !canvas; });
+  }
+
+  // ── Loading ──
+  let loading = null, again = false;
+  function refresh() {   // one at a time; a change meanwhile is read right after
+    if (loading) { again = true; return loading; }
+    loading = (async () => {
+      do { again = false; await readNow(); } while (again);
+    })().finally(() => { loading = null; });
+    return loading;
+  }
+  async function readNow() {
+    if (!dir || !canvas) return;
+    const at = dir + '|' + canvas;
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'read', dir, canvas, known: Object.fromEntries([...boards.values()].map(b => [b.id, b.stamp])) });
+    if (at !== dir + '|' + canvas) return;   // moved on meanwhile
+    if (!r || r.error) return;   // its folder is gone: the tab closes itself
+    base = r.base; title = r.title;
+    const seen = new Set();
+    for (const n of r.boards) {
+      seen.add(n.id);
+      const g = ghosts.get(n.id);
+      if (g) { g.el.remove(); ghosts.delete(n.id); onPending(); }
+      let b = boards.get(n.id);
+      if (!b) { b = { id: n.id }; b.el = makeBoardEl(b); boards.set(n.id, b); }
+      const redraw = n.html !== undefined && n.html !== b.html;
+      const { html, ...meta } = n;
+      if (drag && drag.moving && drag.moving.has(n.id)) { delete meta.x; delete meta.y; delete meta.w; delete meta.h; }   // in your hand
+      const was = b.stamp;
+      Object.assign(b, meta);
+      if (typing && typing.b === b && html !== undefined) { b.stamp = was; continue; }   // your typing first: saving it finds out
+      if (html !== undefined) b.html = html;
+      placeEl(b);
+      const nameEl = b.el.querySelector('.ds-name');
+      if (!nameEl.isContentEditable) nameEl.textContent = b.name;
+      if (redraw) paintFrame(b);
+    }
+    for (const [id, b] of boards) if (!seen.has(id)) { b.el.remove(); boards.delete(id); sel.delete(id); if (node && node.board === id) node = null; }
+    paintSelection();
+    paintEmpty();
+  }
+  function clearCanvas() {
+    boards.forEach(b => b.el.remove()); boards.clear();
+    ghosts.forEach(g => g.el.remove());   // still in `waiting`
+    ghosts = new Map();
+    sel.clear(); node = null; typing = null; dirty = null; undo = []; redo = []; drag = null;
+  }
+  // Show one canvas of the project that's active. → its title, or null when it isn't there.
+  let opening = 0;
+  async function open(id) {
+    if (typing) typing.end();
+    saveDirty();
+    const mine = ++opening;
+    if (camSave) saveCam();
+    const was = dir + '|' + canvas;
+    canvas = '';              // nothing written for the one you left can land in the next
+    clearCanvas(); ask.value = was.endsWith('|' + id) ? ask.value : ''; growAsk();
+    paintSelection(); paintEmpty();
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'list' });
+    if (mine !== opening) return undefined;   // you've gone to another since
+    const c = r && r.canvases && r.canvases.find(x => x.id === id);
+    if (!c) return null;
+    dir = r.dir; canvas = id; title = c.title;
+    const key = dir + '|' + canvas;
+    if (!waiting.has(key)) waiting.set(key, new Map());
+    ghosts = waiting.get(key);
+    ghosts.forEach(g => world.appendChild(g.el));
+    const at = prefs.cams && prefs.cams[key];
+    if (at) { cam = at; paintCam(); }
+    await refresh();
+    if (mine !== opening) return undefined;
+    if (!at) fit();
+    paintSelection(); paintEmpty();
+    return c.title;
+  }
+  async function renameCanvas(name) {
+    const id = canvas;
+    if (!(await call('rename', { title: name }))) return;
+    if (id === canvas) title = name;
+    onTitle(id, name);
+  }
+
+  ipcRenderer.on(IPC.DESIGN_CHANGED, (_, { dir: d, canvases: ids } = {}) => {
+    if (ids && d === dir && ids.includes(canvas)) refresh();
+  });
+
+  // ── Asking for designs ──
+  const freeRow = () => {   // under everything, lined up with its left edge
+    const all = [...boards.values(), ...ghosts.values()];
+    return all.length ? { x: Math.min(...all.map(b => b.x)), y: Math.max(...all.map(b => b.y + b.h)) + ROW_GAP } : { x: 0, y: 0 };
+  };
+  function addGhost(t, sid) {
+    const el = document.createElement('div');
+    el.className = 'ds-board ds-ghost';
+    el.innerHTML = '<div class="ds-page"><span class="ds-ghost-text">Claude is drawing</span><button type="button" class="ds-ghost-x" title="Stop waiting for this one">×</button></div>';
+    const g = { ...t, el, sid };
+    el.querySelector('.ds-ghost-x').addEventListener('click', () => { el.remove(); ghosts.delete(t.id); paintEmpty(); onPending(); });
+    placeEl(g);
+    world.appendChild(el);
+    ghosts.set(t.id, g);
+    onPending();
+  }
+  let asking = false;
+  async function submit() {
+    const text = ask.value.trim();
+    if (!text || asking || !dir) return;
+    const s = getSession();
+    if (!s || s.type !== 'acp') { toast('Open a chat first: Claude draws the designs from there.'); return; }
+    asking = true;
+    try {
+      const name = text.split(/\s+/).slice(0, 5).join(' ');
+      const here = dir + '|' + canvas;
+      let r;
+      const el = nodeEl();
+      if (dirty) await saveDirty();
+      if (sel.size) r = await call('prompt', { ask: text, part: el ? N.describe(el) : null, edit: [...sel].map(id => ({ id, name: boards.get(id).name })) });
+      else {
+        const { w, h } = SIZES[size], at = freeRow();
+        r = await call('prompt', { ask: text, targets: Array.from({ length: count }, (_, i) => ({ name: count > 1 ? `${name} ${'abc'[i]}` : name, w, h, x: at.x + i * (w + GAP), y: at.y })) });
+        if (r && here === dir + '|' + canvas) { r.targets.forEach((t, i) => addGhost({ ...t, x: at.x + i * (w + GAP), y: at.y }, s.id)); paintEmpty(); fit([...ghosts.values()]); }
+      }
+      if (!r) return;
+      if (/^Untitled design/.test(title)) renameCanvas(text.replace(/\s+/g, ' ').replace(/^(.{20,40}?)[,.:;?!] .*$/, '$1').replace(/^(.{1,40})(?: .*)?$/, '$1').replace(/[,.:;]+$/, ''));   // named after what you asked for
+      ask.value = ''; growAsk();
+      send(r.text, { body: r.body, detail: r.detail, label: 'Design canvas' });
+    } finally { asking = false; }
+  }
+  // The chat's turn is over: what it didn't write isn't coming.
+  async function turnEnded(s) {
+    const mine = [...waiting.values()].filter(m => [...m.values()].some(g => g.sid === s.id));
+    if (!mine.length) return;
+    await refresh();
+    for (const m of mine) for (const [id, g] of m) if (g.sid === s.id) { g.el.remove(); m.delete(id); }
+    paintEmpty();
+    onPending();
+  }
+  function growAsk() { ask.style.height = 'auto'; ask.style.height = Math.min(120, ask.scrollHeight) + 'px'; }
+  ask.addEventListener('input', growAsk);
+  ask.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); view.focus(); }
+  });
+  sendBtn.addEventListener('click', submit);
+  function paintChoices() {
+    panel.querySelectorAll('[data-ds-size]').forEach(b => { b.classList.toggle('active', b.dataset.dsSize === size); b.setAttribute('aria-pressed', b.dataset.dsSize === size); });
+    panel.querySelectorAll('[data-ds-count]').forEach(b => { b.classList.toggle('active', +b.dataset.dsCount === count); b.setAttribute('aria-pressed', +b.dataset.dsCount === count); });
+  }
+  panel.querySelectorAll('[data-ds-size]').forEach(b => b.addEventListener('click', () => { size = b.dataset.dsSize; savePrefs({ size }); paintChoices(); }));
+  panel.querySelectorAll('[data-ds-count]').forEach(b => b.addEventListener('click', () => { count = +b.dataset.dsCount; savePrefs({ count }); paintChoices(); }));
+
+  // ── Changing artboards ──
+  const pushUndo = (back, again = null) => { undo.push({ undo: back, redo: again }); redo = []; if (undo.length > 100) undo.shift(); };
+  const settled = async () => { await saveDirty(); await Promise.all([...boards.values()].map(b => b.busy)); };
+  async function undoLast() { await settled(); const u = undo.pop(); if (!u) return; await u.undo(); if (u.redo) redo.push(u); else redo = []; }
+  async function redoLast() { await settled(); const u = redo.pop(); if (!u) return; await u.redo(); undo.push(u); }
+
+  // Writes are one after another per artboard, each from the latest source.
+  async function editSource(b, change, { live = null, record = true } = {}) {
+    const here = { dir, canvas };   // you may be on another canvas by the time it's written
+    const gone = () => here.dir !== dir || here.canvas !== canvas;
+    const run = (b.busy || Promise.resolve()).then(async () => {
+      const before = b.html, after = change(before);
+      if (after == null || after === before) return false;
+      b.html = after;
+      if (live) live(); else paintFrame(b);
+      const r = await call('save', { ...here, id: b.id, html: after, stamp: b.stamp });
+      if (gone()) return false;
+      if (!r || r.stale) {
+        if (r) toast('Claude changed this artboard at the same moment, so that edit wasn’t saved. Try it again.');
+        b.stamp = ''; b.html = '';
+        await refresh();
+        return false;
+      }
+      b.stamp = r.stamp;
+      // Undo puts the whole source back, unless it has been rewritten since.
+      const swap = (from, to) => async () => {
+        const now = boards.get(b.id);
+        if (!now || now.html !== from) { toast('That artboard has changed since, so that edit can’t be undone or redone.'); return; }
+        await editSource(now, () => to, { record: false });
+      };
+      if (record) pushUndo(swap(after, before), swap(before, after));
+      return true;
+    });
+    b.busy = run.catch(() => {});
+    return run;
+  }
+  function moveBoards(moves, { record = true } = {}) {   // { id: { x, y, w?, h? } }
+    const before = {};
+    for (const [id, m] of Object.entries(moves)) {
+      const b = boards.get(id); if (!b) continue;
+      before[id] = m.from || { x: b.x, y: b.y };
+      delete m.from;
+      Object.assign(b, m); placeEl(b);
+    }
+    const after = JSON.parse(JSON.stringify(moves));
+    if (record) pushUndo(() => moveBoards(before, { record: false }), () => moveBoards(after, { record: false }));
+    paintSelection();
+    return call('move', { moves });
+  }
+  function rename(b) {
+    const el = b.el.querySelector('.ds-name');
+    el.contentEditable = 'plaintext-only'; el.spellcheck = false; el.focus();
+    getSelection().selectAllChildren(el);
+    const done = (keep) => {
+      if (!el.isContentEditable) return;
+      el.contentEditable = 'false'; el.removeAttribute('contenteditable');
+      const name = el.textContent.trim().slice(0, 120);
+      el.textContent = keep && name ? name : b.name;
+      if (!keep || !name || name === b.name) return;
+      b.name = name; paintSelection();
+      const t = `<title>${name.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</title>`;
+      editSource(b, (h) => (/<title[^>]*>[\s\S]*?<\/title>/i.test(h) ? h.replace(/<title[^>]*>[\s\S]*?<\/title>/i, () => t) : h.replace(/<head[^>]*>|^\s*(?:<!doctype[^>]*>)?/i, (m) => m + t)), { live: () => {} });
+    };
+    el.onblur = () => done(true);
+    el.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(true); view.focus(); } else if (e.key === 'Escape') { e.preventDefault(); done(false); view.focus(); } };
+  }
+  async function duplicate() {
+    const made = [];
+    for (const id of [...sel]) {
+      const b = boards.get(id);
+      let x = b.x + b.w + GAP;   // to its right, past whatever's there
+      for (let hit; (hit = [...boards.values()].find(o => x < o.x + o.w && x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y));) x = hit.x + hit.w + GAP;
+      const r = await call('add', { name: b.id, html: b.html, at: { x, y: b.y, w: b.w, h: b.h } });
+      if (r) { made.push(r.id); await refresh(); }
+    }
+    if (made.length) { select(made); pushUndo(async () => { for (const id of made) await call('remove', { id }); await refresh(); }); }
+  }
+  async function removeBoards() {
+    const gone = [...sel].map(id => { const { name, html, x, y, w, h } = boards.get(id); return { id, name, html, x, y, w, h }; });
+    select([]);
+    for (const b of gone) await call('remove', { id: b.id });
+    await refresh();
+    pushUndo(async () => { for (const b of gone) await call('add', { name: b.id, html: b.html, at: { x: b.x, y: b.y, w: b.w, h: b.h } }); await refresh(); });
+  }
+  // ── Changing one element ──
+  // In the source and in the frame alike, so nothing has to reload.
+  function editNode(change, { el = nodeEl() } = {}) {
+    const b = boards.get([...sel][0]);
+    if (!b || !el) return Promise.resolve(false);
+    if (dirty) saveDirty();
+    return editSource(b, (h) => N.withNode(h, N.pathOf(el) || [], el.localName, change), {
+      live() {
+        change(el);
+        if (node && el.isConnected) node.path = N.pathOf(el);
+        paintNode(); paintDocks();
+      },
+    });
+  }
+  // From the properties panel: shown straight away, saved when it's settled. What's saved is the
+  // look the element ended up with, so a drag through fifty colours is one edit.
+  let dirtyTimer = 0;
+  function change(fn, { commit }) {
+    const t = target(); if (!t) return;
+    fn(t.el); dirty = t;
+    paintNode(); props.fill();
+    clearTimeout(dirtyTimer);
+    if (commit) saveDirty(); else dirtyTimer = setTimeout(saveDirty, 1500);
+  }
+  function saveDirty() {
+    clearTimeout(dirtyTimer);
+    const d = dirty; dirty = null;
+    const path = d && N.pathOf(d.el); if (!path) return Promise.resolve();
+    const style = d.el.getAttribute('style'), svg = N.svgOf(d.el), art = svg && { html: svg.innerHTML, fill: svg.getAttribute('fill'), stroke: svg.getAttribute('stroke'), style: svg.getAttribute('style') };
+    const put = (n, k, v) => (v === null ? n.removeAttribute(k) : n.setAttribute(k, v));
+    return editSource(d.b, (h) => N.withNode(h, path, d.el.localName, (n) => {
+      put(n, 'style', style);
+      const s = art && N.svgOf(n);
+      if (s) { s.innerHTML = art.html; put(s, 'fill', art.fill); put(s, 'stroke', art.stroke); put(s, 'style', art.style); }
+    }), { live: () => {} });
+  }
+  const setFree = (on) => { const el = nodeEl(); if (el) editNode(on ? N.freeing(el) : N.settling); };
+  function nudge(dx, dy) {
+    const el = nodeEl(); if (!el) return;
+    if (N.isFree(el)) { const at = N.freeAt(el); change(N.moveTo(at.x + dx, at.y + dy), { commit: false }); clearTimeout(dirtyTimer); dirtyTimer = setTimeout(saveDirty, 350); return; }
+    const all = [...el.parentElement.children], sib = N.siblings(el), i = sib.indexOf(el), to = sib[i + (dx + dy > 0 ? 1 : -1)];
+    if (to) editNode(N.reorder(all.indexOf(to) + (dx + dy > 0 ? 1 : 0)));
+  }
+  async function removeNode() {
+    const el = nodeEl(), b = boards.get(node.board); if (!el) return;
+    const up = el.parentElement;
+    const done = editNode((n) => n.remove(), { el });
+    node = null; await done;
+    if (boards.get(b.id) !== b || node) return;
+    if (up.isConnected && up !== up.ownerDocument.body) pick(b, up); else select([b.id]);
+  }
+  async function duplicateNode() {
+    const el = nodeEl(), b = boards.get(node.board); if (!el) return;
+    const gid = 'i' + Math.random().toString(36).slice(2, 8), at = N.isFree(el) ? N.freeAt(el) : null;
+    const ok = await editNode((n) => {
+      const c = n.cloneNode(true);
+      c.removeAttribute('id');
+      if (N.isItem(c)) c.setAttribute('data-gamut-item', gid);
+      if (at) N.moveTo(at.x + 16, at.y + 16)(c);
+      n.after(c);
+    }, { el });
+    if (ok && el.isConnected && el.nextElementSibling) pick(b, el.nextElementSibling);
+  }
+  // Typing over text where it stands. The words are kept as you leave: a click away, Esc or Ctrl+Enter.
+  function type(b, el) {
+    if (typing) typing.end();
+    while (el.parentElement && el.parentElement !== el.ownerDocument.body && N.hasText(el.parentElement)) el = el.parentElement;   // the whole sentence, not its bold word
+    pick(b, el);
+    const doc = el.ownerDocument, before = el.innerHTML, path = N.pathOf(el), tag = el.localName;
+    const stop = (e) => e.preventDefault();   // a link or button being typed in isn't pressed
+    const key = (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); end(); view.focus({ preventScroll: true }); } };
+    const input = () => paintNode();
+    const end = () => {
+      if (!typing || typing.el !== el) return;
+      typing = null;
+      el.removeEventListener('blur', end); el.removeEventListener('input', input); doc.removeEventListener('keydown', key); doc.removeEventListener('click', stop, true);
+      el.removeAttribute('contenteditable'); el.removeAttribute('spellcheck');
+      doc.getSelection().removeAllRanges();
+      b.el.classList.remove('typing'); panel.classList.remove('typing');
+      const html = el.innerHTML.replace(/(<br>)+$/, '');
+      if (html !== el.innerHTML) el.innerHTML = html;
+      if (html !== before) editSource(b, (h) => N.withNode(h, path, tag, (n) => { n.innerHTML = html; }), { live: () => paintSelection() });
+      else refresh();   // anything that came in while you were typing
+    };
+    typing = { b, el, end };
+    b.el.classList.add('typing'); panel.classList.add('typing');
+    el.contentEditable = 'plaintext-only'; el.spellcheck = false;
+    b.frame.contentWindow.focus(); el.focus({ preventScroll: true });
+    doc.getSelection().selectAllChildren(el);
+    el.addEventListener('blur', end); el.addEventListener('input', input); doc.addEventListener('keydown', key); doc.addEventListener('click', stop, true);
+  }
+
+  // ── Putting icons and images on the canvas ──
+  // On an artboard they're placed where you let go; on empty canvas they get an artboard of their own.
+  async function place(sources, at) {
+    if (!sources.length) return;
+    if (!canvas) return;
+    const name0 = sources[0].name || 'Icon';
+    const b = boardAt(at);
+    const made = [];
+    let dx = 0;
+    for (const src of sources) {
+      let p;
+      try { p = await placeable(src, (name, data) => call('asset', { name, data }).then(r => r && r.src)); }
+      catch (e) { toast(e.message); continue; }
+      if (!p) continue;
+      const k = Math.min(1, b ? (b.w * 0.6) / p.w : 1);
+      made.push({ ...p, w: p.w * k, h: p.h * k, dx });
+      dx += p.w * k + 16;
+    }
+    if (!made.length) return;
+    if (b) {
+      const first = made[0];
+      const tags = made.map(m => m.tag(at.x - b.x - first.w / 2 + m.dx, at.y - b.y - m.h / 2, m.w, m.h)).join('\n');
+      const ok = await editSource(b, (h) => (/<\/body\s*>(?![\s\S]*<\/body\s*>)/i.test(h) ? h.replace(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i, (m) => tags + '\n' + m) : h + '\n' + tags + '\n'));
+      if (ok) { if (b.frame && !b.next) { const el = b.frame.contentDocument.querySelector(`[data-gamut-item="${made[made.length - 1].gid}"]`); if (el) { pick(b, el); return; } } b.pick = made[made.length - 1].gid; select([b.id]); }
+    } else {
+      const pad = 48, w = Math.ceil(Math.max(160, dx - 16 + pad * 2)), h = Math.ceil(Math.max(160, Math.max(...made.map(m => m.h)) + pad * 2));
+      const x0 = (w - (dx - 16)) / 2;
+      const body = made.map(m => m.tag(x0 + m.dx, (h - m.h) / 2, m.w, m.h)).join('\n');
+      const safe = name0.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      const html = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${safe}</title>\n<meta name="artboard" content="width=${w},height=${h}">\n<style>body { margin: 0; background: #fff; color: #111; }</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
+      const r = await call('add', { name: name0, html, at: { x: at.x - w / 2, y: at.y - h / 2 } });
+      if (!r) return;
+      await refresh();
+      const nb = boards.get(r.id); if (nb) nb.pick = made[0].gid;
+      select([r.id]);
+      pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); });
+    }
+  }
+  const IMG = /\.(svg|png|jpe?g|webp|gif|avif)$/i;
+  async function filesToSources(files) {
+    const out = [];
+    for (const f of files) {
+      if (!IMG.test(f.name) && !/^image\//.test(f.type)) continue;
+      if (f.size > IMAGE_MAX) { toast(`${f.name} is too big (15 MB at most).`); continue; }
+      const name = f.name.replace(/\.\w+$/, '');
+      if (/\.svg$/i.test(f.name) || f.type === 'image/svg+xml') out.push({ name, svg: await f.text() });
+      else out.push({ name, file: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
+    }
+    return out;
+  }
+  const middle = () => {
+    const b = sel.size === 1 ? boards.get([...sel][0]) : null;
+    return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : { x: (view.clientWidth / 2 - cam.x) / cam.k, y: (view.clientHeight / 2 - cam.y) / cam.k };
+  };
+  const dropOk = (e) => e.dataTransfer && [...e.dataTransfer.types].some(t => t === 'Files' || t === 'text/plain' || t === 'image/svg+xml');
+  view.addEventListener('dragover', (e) => {
+    if (!dropOk(e)) return;
+    e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy';
+    const over = boardAt(toWorld(e));
+    boards.forEach(b => b.el.classList.toggle('drop', b === over));
+    view.classList.add('dropping');
+  });
+  const dropOff = () => { view.classList.remove('dropping'); boards.forEach(b => b.el.classList.remove('drop')); };
+  view.addEventListener('dragleave', (e) => { if (!view.contains(e.relatedTarget)) dropOff(); });
+  view.addEventListener('drop', async (e) => {
+    if (!dropOk(e)) return;
+    e.preventDefault(); e.stopPropagation(); dropOff();
+    const at = toWorld(e), text = e.dataTransfer.getData('image/svg+xml') || e.dataTransfer.getData('text/plain');
+    const files = [...e.dataTransfer.files];
+    const src = files.length ? await filesToSources(files) : /^\s*(<\?xml|<!--|<!doctype svg|<svg)/i.test(text) ? [{ name: 'Icon', svg: text }] : [];
+    if (!src.length) toast('Drop an SVG, or a PNG, JPG, WebP, GIF or AVIF image.');
+    else await place(src, at);
+    view.focus();
+  });
+  window.addEventListener('paste', async (e) => {
+    if (!isShown() || !panel.contains(document.activeElement) || /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName) || document.activeElement.isContentEditable) return;
+    const text = e.clipboardData.getData('text/plain');
+    const src = /^\s*(<\?xml|<!--|<!doctype svg|<svg)/i.test(text) ? [{ name: 'Icon', svg: text }] : await filesToSources([...e.clipboardData.files]);
+    if (!src.length) return;
+    e.preventDefault();
+    await place(src, middle());
+  });
+  const fileIn = $('ds-file');
+  $('ds-add-svg').addEventListener('click', () => fileIn.click());
+  fileIn.addEventListener('change', async () => { const s = await filesToSources([...fileIn.files]); fileIn.value = ''; await place(s, middle()); });
+
+  // ── Pointer: pan, pick, drag, resize ──
+  // A click picks the element under it; on an artboard's bare background or its name, the artboard.
+  // Dragging moves what's picked, and otherwise the artboard.
+  let drag = null, space = false;
+  function hitAt(p) {
+    const b = boardAt(p), doc = docOf(b); if (!doc) return null;
+    let el = doc.elementFromPoint(p.x - b.x, p.y - b.y);
+    if (!el || el === doc.documentElement || el === doc.body) return null;
+    el = N.pickable(el);
+    for (let r; el && el !== doc.body && (r = el.getBoundingClientRect(), r.width * cam.k < TINY && r.height * cam.k < TINY);) el = el.parentElement;   // too small to mean
+    return el && el !== doc.body && el !== doc.documentElement ? { b, el } : null;
+  }
+  const inDock = (e) => !!e.target.closest('.ds-dock');
+  const rectOf = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
+  const around = (el) => [...N.siblings(el).filter(s => s !== el), el.parentElement, ...[...el.parentElement.children].filter(c => c !== el && N.isFree(c))].map(s => rectOf(s.getBoundingClientRect()));
+
+  view.addEventListener('pointerdown', (e) => {
+    if (inDock(e) || e.target.closest('button, [contenteditable]')) return;
+    if (typing) typing.end();
+    if (e.button === 1 || (e.button === 0 && space)) drag = { kind: 'pan' };
+    else if (e.button !== 0) return;
+    else {
+      const p = toWorld(e), grip = e.target.dataset.grip, boardEl = e.target.closest('.ds-board:not(.ds-ghost)'), cur = nodeEl();
+      if (grip && cur) { drag = { kind: 'node-size', dir: grip, b: boards.get(node.board), el: cur, r: cur.getBoundingClientRect(), style: cur.getAttribute('style') }; }
+      else if (e.target.classList.contains('ds-grip')) drag = { kind: 'size', b: boards.get(boardEl.dataset.id), moving: new Set([boardEl.dataset.id]) };
+      else {
+        const name = e.target.classList.contains('ds-name'), b = boardEl ? boards.get(boardEl.dataset.id) : boardAt(p), hit = name ? null : hitAt(p);
+        if (b && e.shiftKey) {
+          if (node) { const keep = [...sel]; select(keep); }
+          sel.has(b.id) ? sel.delete(b.id) : sel.add(b.id); paintSelection();
+          if (sel.has(b.id)) drag = { kind: 'move', moving: new Set(sel) };
+        } else if (b && hit && cur && cur.contains(hit.el)) {
+          drag = { kind: N.isFree(cur) ? 'node-move' : 'node-order', b, el: cur, r: cur.getBoundingClientRect(), from: N.freeAt(cur), style: cur.getAttribute('style'), click: () => pick(b, hit.el) };
+        } else if (b) {
+          drag = { kind: 'move', moving: new Set(sel.has(b.id) ? sel : [b.id]), click: () => (hit ? pick(b, hit.el) : select([b.id])) };
+        } else { if (!e.shiftKey) select([]); drag = { kind: 'pan' }; }
+      }
+    }
+    if (!drag) return;
+    hover(null);
+    drag.x = e.clientX; drag.y = e.clientY; drag.cam = { ...cam }; drag.on = drag.kind === 'pan';
+    if (drag.moving) drag.was = Object.fromEntries([...drag.moving].map(id => { const b = boards.get(id); return [id, { x: b.x, y: b.y, w: b.w, h: b.h }]; }));
+    view.setPointerCapture(e.pointerId);
+    view.classList.toggle('panning', drag.kind === 'pan');
+    view.focus({ preventScroll: true });
+    e.preventDefault();
+  });
+  let hoverAt = 0;
+  view.addEventListener('pointermove', (e) => {
+    if (!drag) {
+      if (typing || space || inDock(e)) { if (!inDock(e)) hover(null); return; }
+      cancelAnimationFrame(hoverAt);
+      const name = e.target.closest('.ds-name, .ds-grip');
+      hoverAt = requestAnimationFrame(() => { if (!drag) hover(name ? null : hitAt(toWorld(e))); });
+      return;
+    }
+    const px = e.clientX - drag.x, py = e.clientY - drag.y;
+    if (!drag.on) {
+      if (Math.hypot(px, py) < DRAG) return;
+      drag.on = true;
+      if (drag.kind === 'move' && ([...drag.moving].some(id => !sel.has(id)) || node)) select([...drag.moving]);
+    }
+    const dx = px / cam.k, dy = py / cam.k, near = e.altKey ? -1 : SNAP / cam.k;   // Alt: no snapping
+    if (drag.kind === 'pan') { cam = { ...drag.cam, x: drag.cam.x + px, y: drag.cam.y + py }; paintCam(); }
+    else if (drag.kind === 'move') {
+      const was = Object.values(drag.was), x = Math.min(...was.map(r => r.x)), y = Math.min(...was.map(r => r.y));
+      const box = { x: x + dx, y: y + dy, w: Math.max(...was.map(r => r.x + r.w)) - x, h: Math.max(...was.map(r => r.y + r.h)) - y };
+      const s = N.snap(box, [...boards.values()].filter(b => !drag.moving.has(b.id)), near);
+      for (const id of drag.moving) { const b = boards.get(id); if (!b) continue; b.x = Math.round(drag.was[id].x + dx + s.dx); b.y = Math.round(drag.was[id].y + dy + s.dy); placeEl(b); }
+      guides(s.guides);
+    } else if (drag.kind === 'size') {
+      const f = drag.was[drag.b.id], s = N.snap({ x: f.x, y: f.y, w: f.w + dx, h: f.h + dy }, [...boards.values()].filter(b => b !== drag.b), near, { x: [1], y: [1] });
+      drag.b.w = clamp(Math.round(f.w + dx + s.dx), 16, 8000); drag.b.h = clamp(Math.round(f.h + dy + s.dy), 16, 8000);
+      placeEl(drag.b); guides(s.guides); paintSelection();
+    } else if (!drag.el.isConnected) drag = null;   // rewritten under your hand
+    else if (drag.kind === 'node-move') {
+      const r = rectOf(drag.r), s = N.snap({ ...r, x: r.x + dx, y: r.y + dy }, around(drag.el), near);
+      N.moveTo(drag.from.x + dx + s.dx, drag.from.y + dy + s.dy)(drag.el);
+      guides(s.guides, drag.b); paintNode(); props.fill();
+    } else if (drag.kind === 'node-order') {
+      const p = toWorld(e);
+      drag.slot = e.ctrlKey || e.metaKey ? null : N.dropSlot(drag.el, p.x - drag.b.x, p.y - drag.b.y);   // Ctrl: out of the layout, right here
+      drag.by = [dx, dy];
+      guides(drag.slot ? [drag.slot.line] : [], drag.b, 'slot'); paintNode(dx, dy);
+      view.classList.add('carrying');
+    } else if (drag.kind === 'node-size') {
+      const r = rectOf(drag.r), ex = drag.dir.includes('e'), ey = drag.dir.includes('s');
+      if (N.isItem(drag.el)) { const k = Math.max(8 / r.w, 8 / r.h, ex ? (r.w + dx) / r.w : 0, ey ? (r.h + dy) / r.h : 0); N.sizing(drag.el, r.w * k, r.h * k)(drag.el); }   // keeps its shape
+      else {
+        const s = N.snap({ ...r, w: r.w + (ex ? dx : 0), h: r.h + (ey ? dy : 0) }, around(drag.el), near, { x: ex ? [1] : [], y: ey ? [1] : [] });
+        N.sizing(drag.el, ex ? Math.max(4, r.w + dx + s.dx) : null, ey ? Math.max(4, r.h + dy + s.dy) : null)(drag.el);
+        guides(s.guides, drag.b);
+      }
+      paintNode(); props.fill();
+    }
+  });
+  const drop = (cancelled) => {
+    const d = drag; drag = null;
+    view.classList.remove('panning', 'carrying'); guides([]);
+    if (!d || d.kind === 'pan') return;
+    if (!d.on) { if (d.click && !cancelled) d.click(); return; }
+    if (d.kind === 'move' || d.kind === 'size') {
+      const moves = {};
+      for (const id of d.moving) { const b = boards.get(id), f = d.was[id]; if (b) moves[id] = d.kind === 'size' ? { x: b.x, y: b.y, w: b.w, h: b.h, from: f } : { x: b.x, y: b.y, from: { x: f.x, y: f.y } }; }
+      moveBoards(moves);
+      return;
+    }
+    if (cancelled) { if (d.style === null) d.el.removeAttribute('style'); else d.el.setAttribute('style', d.style); paintNode(); return; }
+    if (d.kind === 'node-order') {
+      if (d.slot) editNode(N.reorder(d.slot.at), { el: d.el });
+      else if (d.by) { const f = N.freeing(d.el); editNode((n) => { f(n); N.moveTo(parseFloat(n.style.left) + d.by[0], parseFloat(n.style.top) + d.by[1])(n); }, { el: d.el }); }
+      paintNode();
+    } else { dirty = { b: d.b, el: d.el }; saveDirty(); paintDocks(); }
+  };
+  view.addEventListener('pointerup', () => drop(false));
+  view.addEventListener('pointercancel', () => drop(true));
+  view.addEventListener('pointerleave', () => { cancelAnimationFrame(hoverAt); hover(null); });
+  view.addEventListener('dblclick', (e) => {
+    if (inDock(e) || e.target.closest('button, .ds-name, .ds-grip')) return;
+    const hit = hitAt(toWorld(e));
+    if (hit && N.hasText(hit.el)) type(hit.b, hit.el);
+  });
+  view.addEventListener('wheel', (e) => {
+    if (inDock(e)) return;
+    e.preventDefault();
+    const r = view.getBoundingClientRect(), unit = e.deltaMode === 1 ? 16 : 1;
+    if (e.ctrlKey || e.metaKey) zoomAt(cam.k * Math.exp(-clamp(e.deltaY * unit, -60, 60) * 0.006), e.clientX - r.left, e.clientY - r.top);
+    else { const side = e.shiftKey && !e.deltaX; cam.x -= (side ? e.deltaY : e.deltaX) * unit; cam.y -= side ? 0 : e.deltaY * unit; paintCam(); }
+  }, { passive: false });
+
+  // ── Keys (with the canvas in focus) ──
+  view.addEventListener('keydown', (e) => {
+    if (e.target !== view) return;
+    const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+    const did = () => { e.preventDefault(); e.stopPropagation(); };
+    if (e.code === 'Space' && !mod) { space = true; view.classList.add('space'); did(); }
+    else if (mod && ((key === 'z' && e.shiftKey) || key === 'y')) { did(); redoLast(); }
+    else if (mod && key === 'z') { did(); undoLast(); }
+    else if (mod && key === 'd') { did(); if (node) duplicateNode(); else if (sel.size) duplicate(); }
+    else if (mod && key === 'a') { did(); select([...boards.keys()]); }
+    else if (mod || e.altKey) return;
+    else if ((key === 'delete' || key === 'backspace') && sel.size) { did(); if (node) removeNode(); else removeBoards(); }
+    else if (key === 'escape' && sel.size) { did(); if (node) pickUp(); else select([]); }
+    else if (key === 'enter' && node) { did(); const el = nodeEl(), b = boards.get(node.board); if (el && N.hasText(el)) type(b, el); else if (el && N.layerKids(el)[0]) pick(b, N.layerKids(el)[0]); }
+    else if (/^arrow/.test(key) && sel.size) {
+      did();
+      const n = e.shiftKey ? 10 : 1, dx = key === 'arrowleft' ? -n : key === 'arrowright' ? n : 0, dy = key === 'arrowup' ? -n : key === 'arrowdown' ? n : 0;
+      if (node) nudge(dx, dy);
+      else moveBoards(Object.fromEntries([...sel].map(id => { const b = boards.get(id); return [id, { x: b.x + dx, y: b.y + dy }]; })));
+    }
+    else if (e.code === 'Digit1' && e.shiftKey) { did(); fit(); }
+    else if (e.code === 'Digit2' && e.shiftKey && sel.size) { did(); fit([...sel].map(id => boards.get(id))); }
+    else if (key === '0') { did(); zoomBy(1 / cam.k); }
+    else if (key === '+' || key === '=') { did(); zoomBy(1.25); }
+    else if (key === '-') { did(); zoomBy(0.8); }
+  });
+  const spaceOff = () => { space = false; view.classList.remove('space'); };
+  view.addEventListener('keyup', (e) => { if (e.code === 'Space') spaceOff(); });
+  view.addEventListener('blur', spaceOff);
+
+  // ── Toolbar ──
+  $('ds-zoom-in').addEventListener('click', () => zoomBy(1.25));
+  $('ds-zoom-out').addEventListener('click', () => zoomBy(0.8));
+  $('ds-zoom').addEventListener('click', () => zoomBy(1 / cam.k));
+  $('ds-fit').addEventListener('click', () => fit());
+  $('ds-dup').addEventListener('click', () => (node ? duplicateNode() : duplicate()));
+  $('ds-del').addEventListener('click', () => (node ? removeNode() : removeBoards()));
+  const layersBtn = $('ds-layers-btn');
+  layersBtn.addEventListener('click', () => { savePrefs({ layers: !layersOn() }); paintDocks(); });
+  const pageBtn = $('ds-add-page');
+  pageBtn.addEventListener('click', async () => {
+    if (pageBtn.classList.contains('busy') || !canvas) return;
+    const here = dir + '|' + canvas;
+    pageBtn.classList.add('busy'); pageBtn.textContent = 'Bringing it in…';
+    try {
+      const { w, h } = SIZES[size], at = freeRow();
+      const r = await call('capture', { w, h, at });
+      if (r && here === dir + '|' + canvas) {
+        await refresh(); select([r.id]); fit([boards.get(r.id)].filter(Boolean));
+        pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); });
+        if (r.missed) toast(`${r.missed} image${r.missed === 1 ? '' : 's or fonts'} couldn’t be copied, so ${r.missed === 1 ? 'it still loads' : 'they still load'} from the site.`);
+      }
+    } finally { pageBtn.classList.remove('busy'); pageBtn.textContent = 'Bring in page'; }
+  });
+
+  const props = inspector.create($('ds-props'), {
+    edit: change, free: setFree, up: pickUp, picker, done: () => view.focus(),
+    resize(w, h) { const b = boards.get([...sel][0]); w = clamp(Math.round(w), 16, 8000); h = clamp(Math.round(h), 16, 8000); moveBoards({ [b.id]: { x: b.x, y: b.y, w, h, from: { x: b.x, y: b.y, w: b.w, h: b.h } } }); },
+  });
+  const layers = layersList.create($('ds-layers'), {
+    pick: (el) => { pick(boards.get([...sel][0]), el); view.focus({ preventScroll: true }); },
+    hover: (el) => hover(el ? { b: boards.get([...sel][0]), el } : null),
+  });
+  paintChoices(); paintCam(); paintSelection(); paintEmpty();
+  return {
+    open, renameCanvas,
+    pending: (d, id) => !!(waiting.get(d + '|' + id) || {}).size,
+    shown() { ipcRenderer.send(IPC.DESIGN_WATCH, { on: true }); },
+    hidden() { if (typing) typing.end(); saveDirty(); picker()?.hide?.(); ipcRenderer.send(IPC.DESIGN_WATCH, { on: false }); },
+    turnEnded,
+  };
+}
+
+module.exports = { init };
