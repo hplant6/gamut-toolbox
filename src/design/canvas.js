@@ -16,6 +16,9 @@ const { placeable } = require('./svg');
 const N = require('./node');
 const inspector = require('./inspector');
 const layersList = require('./layers');
+const tokenFiles = require('./tokens');
+const tokenList = require('./token-list');
+const comps = require('./components');
 
 const LS = 'cathode-design';
 const MIN_K = 0.04, MAX_K = 8;
@@ -29,8 +32,8 @@ const load = () => { try { return JSON.parse(localStorage.getItem(LS) || '{}') |
 
 // Each canvas is a tab in the app bar (src/project-tabs.js), which says which one to open().
 // deps: getSession() → the chat on screen, send(text, display, images) → to it, toast(text), isShown() → the panel is up,
-//       picker() → Gamut's colour picker, onTitle(canvas, title), onPending() → what a canvas is waiting for has changed
-function init({ getSession, send, toast, isShown, picker = () => null, onTitle = () => {}, onPending = () => {} }) {
+//       picker() → Gamut's colour picker, openStorybook() → its panel, onTitle(canvas, title), onPending() → what a canvas is waiting for has changed
+function init({ getSession, send, toast, isShown, picker = () => null, openStorybook = () => {}, onTitle = () => {}, onPending = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const panel = $('design-panel');
   if (!panel) return null;
@@ -77,7 +80,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   }
   const zoomBy = (f) => zoomAt(cam.k * f, view.clientWidth / 2, view.clientHeight / 2);
   function fit(list = [...boards.values(), ...ghosts.values()]) {
-    const left = layersOn() ? DOCK.layers : 0;
+    const left = leftDock() ? DOCK.layers : 0;
     const W = view.clientWidth - left - DOCK.props, H = view.clientHeight;
     if (!list.length || !W || !H) { cam = { x: 60, y: 60, k: 0.4 }; paintCam(); return; }
     const x0 = Math.min(...list.map(b => b.x)), y0 = Math.min(...list.map(b => b.y));
@@ -110,7 +113,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
       if (b.frame) b.frame.remove();
       b.frame = f; b.next = null;
       f.classList.remove('loading');
-      if (b.pick) { const el = f.contentDocument.querySelector(`[data-gamut-item="${b.pick}"]`); b.pick = ''; if (el) { pick(b, el); return; } }   // just placed
+      if (b.pick) { const el = b.pick(f.contentDocument); b.pick = null; if (el) { pick(b, el); return; } }   // just placed
       if (sel.has(b.id)) { if (node && node.board === b.id && !nodeEl()) node = null; paintSelection(); }
     };
     f.addEventListener('load', show);
@@ -173,9 +176,11 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   function guides(list, b = { x: 0, y: 0 }, cls = '') {
     $('ds-guides').innerHTML = list.map(g => `<i class="${cls}" style="left:${b.x + g.x}px;top:${b.y + g.y}px;${g.w ? `width:${g.w}px;height:calc(var(--t)/var(--ds-k))` : `height:${g.h}px;width:calc(var(--t)/var(--ds-k))`}"></i>`).join('');
   }
-  const layersOn = () => prefs.layers === true;
+  const leftDock = () => (prefs.left !== undefined ? prefs.left : prefs.layers === true ? 'layers' : '');   // 'layers', 'components' or ''
   function paintDocks() {
-    const t = target(), on = layersOn();
+    const t = target(), on = leftDock() === 'layers', parts = leftDock() === 'components';
+    $('ds-comps').hidden = !parts;
+    compsBtn.classList.toggle('active', parts); compsBtn.setAttribute('aria-pressed', parts);
     props.show(t ? t.el : null, t && t.whole ? { name: t.b.name, w: t.b.w, h: t.b.h } : false);
     $('ds-layers').hidden = !on;
     layersBtn.classList.toggle('active', on); layersBtn.setAttribute('aria-pressed', on);
@@ -280,6 +285,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     if (mine !== opening) return undefined;
     if (!at) fit();
     paintSelection(); paintEmpty();
+    loadTokens(); if (leftDock() === 'components') loadStories();
     return c.title;
   }
   async function renameCanvas(name) {
@@ -475,6 +481,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   function change(fn, { commit }) {
     const t = target(); if (!t) return;
     fn(t.el); dirty = t;
+    define(t.el);
     paintNode(); props.fill();
     clearTimeout(dirtyTimer);
     if (commit) saveDirty(); else dirtyTimer = setTimeout(saveDirty, 1500);
@@ -487,10 +494,144 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     const put = (n, k, v) => (v === null ? n.removeAttribute(k) : n.setAttribute(k, v));
     return editSource(d.b, (h) => N.withNode(h, path, d.el.localName, (n) => {
       put(n, 'style', style);
+      copyTokens(d.el.ownerDocument, n.ownerDocument);
       const s = art && N.svgOf(n);
       if (s) { s.innerHTML = art.html; put(s, 'fill', art.fill); put(s, 'stroke', art.stroke); put(s, 'style', art.style); }
     }), { live: () => {} });
   }
+  // ── The project's tokens ──
+  // A style uses one as var(--name), so the artboard has to know its value: what it lacks is
+  // added to a sheet of its own in the head.
+  let project = { key: '', at: 0, list: [], fonts: [], busy: null };
+  function loadTokens() {
+    if (project.key === dir && (project.busy || Date.now() - project.at < 60000)) return;
+    const key = dir; if (project.key !== key) project = { key, at: 0, list: [], fonts: [], busy: null };
+    const run = project.busy = ipcRenderer.invoke(IPC.DESIGN, { op: 'tokens', dir, canvas }).then((r) => {
+      if (project.key !== key || project.busy !== run) return;
+      project = { key, at: Date.now(), list: (r && r.tokens) || [], fonts: (r && r.fonts) || [], busy: null };
+      if (dir === key) paintDocks();
+    });
+  }
+  const isColour = (v) => CSS.supports('color', v);
+  let sortedFor = { project: null, html: null, list: [] };
+  function tokensHere() {   // the artboard's own first: their values there are what you'd get
+    const t = target(), doc = t && docOf(t.b); if (!doc) return [];
+    if (sortedFor.project === project && sortedFor.html === t.b.html) return sortedFor.list;
+    const css = [...doc.querySelectorAll('style:not([data-gamut-story])')].map(s => s.textContent).join('\n');
+    const mine = tokenFiles.settle(tokenFiles.parse(css, 'a.css')), has = new Set(mine.map(x => x.name));
+    const group = (list, name) => tokenFiles.sorted(list, isColour).map(x => ({ ...x, group: name }));
+    const list = [...group(mine, project.list.length ? 'On this artboard' : ''), ...group(project.list.filter(x => !has.has(x.name)), mine.length ? 'In this project' : '')];
+    sortedFor = { project, html: t.b.html, list };
+    return list;
+  }
+  const tokenSheet = (doc) => {
+    let s = doc.querySelector('style[data-gamut-tokens]');
+    if (!s) { s = doc.createElement('style'); s.setAttribute('data-gamut-tokens', ''); const first = [...doc.head.children].find(n => /^(style|link)$/.test(n.localName)); doc.head.insertBefore(s, first || null); }
+    return s;
+  };
+  function define(el) {
+    const doc = el.ownerDocument, root = N.styleOf(doc.documentElement), svg = N.svgOf(el);
+    for (const [, name] of ((el.getAttribute('style') || '') + (svg ? svg.outerHTML : '')).matchAll(/var\(\s*(--[\w-]+)/g)) {
+      const t = !root.getPropertyValue(name).trim() && project.list.find(x => x.name === name);
+      if (t) tokenSheet(doc).append(`\n:root { ${name}: ${t.value}; }`);
+    }
+  }
+  function copyTokens(live, doc) {
+    const s = live.querySelector('style[data-gamut-tokens]');
+    if (s) tokenSheet(doc).textContent = s.textContent;
+  }
+  async function useFont(family) {
+    const t = target(); if (!t) return false;
+    const doc = t.el.ownerDocument;
+    if (![...doc.fonts].some(f => f.family.replace(/^["']|["']$/g, '') === family)) {
+      const r = await call('font', { family });
+      if (!r || !doc.defaultView) return false;
+      if (!r.css) { toast(`${family}’s files couldn’t be found in the project.`); return false; }
+      tokenSheet(doc).append('\n' + r.css);
+    }
+    return true;
+  }
+
+  // ── Storybook's components ──
+  let storyRun = 0, themes = null, themesOf = '', themesRun = null;   // { key, items, value }: the Storybook's theme switch
+  // Which themes it has takes a look at one of its stories, once for each Storybook.
+  function loadThemes(url, story) {
+    const of = dir + '|' + url;
+    if (of === themesOf && themesRun) return themesRun;
+    themesOf = of; themes = null;
+    return themesRun = ipcRenderer.invoke(IPC.DESIGN, { op: 'themes', dir, canvas, story }).then((r) => {
+      const t = r && r.themes; if (of !== themesOf) return;
+      if (!r || r.error) { themesRun = null; return; }
+      if (!t) return;
+      // One at a time: the one you chose, else light, for a Storybook that shows both at once.
+      const has = (v) => t.items.some(i => i.value === v), had = (prefs.themes || {})[dir];
+      const light = t.items.find(i => /light/i.test(i.value) && !/dark/i.test(i.value));
+      themes = { ...t, value: has(had) ? had : /^(light|dark)$/i.test(t.value) ? t.value : light ? light.value : has(t.value) ? t.value : t.items[0].value };
+      compList.themes(themes);
+    });
+  }
+  async function loadStories() {
+    const mine = ++storyRun, key = dir;
+    if (!dir) return;
+    compList.show({ loading: true });
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'stories', dir, canvas });
+    if (mine !== storyRun || key !== dir) return;
+    compList.show(r ? { ...r, error: r.error || r.failed } : { none: true });
+    props.fill();   // the variants of what's picked
+    const first = r && r.components && r.components[0]; if (!first) return;
+    compList.themes(null); loadThemes(r.url, first.stories[0].id).then(() => { if (mine === storyRun && key === dir) compList.themes(themes); });
+  }
+  let placing = false;
+  async function takeStory(id, width, theme) {
+    if (placing) return null;
+    const what = compList.find(id); if (!what) return null;
+    const here = dir + '|' + canvas;
+    placing = true; compList.busy(id);
+    try {
+      if (themesRun) await themesRun;
+      const value = themes && themes.key ? (themes.items.some(i => i.value === theme) ? theme : themes.value) : '';
+      const shot = await call('story', { story: id, width, globals: value ? { key: themes.key, value } : null });
+      if (shot) shot.theme = value;
+      return shot && here === dir + '|' + canvas ? { what, shot } : null;
+    } finally { placing = false; compList.busy(''); }
+  }
+  async function placeStory(id, at) {
+    if (!canvas) return;
+    const b0 = boardAt(at), got = await takeStory(id, b0 ? b0.w : SIZES[size].w);
+    if (!got) return;
+    const { what, shot } = got, b = b0 && boards.get(b0.id);
+    const w = shot.full ? Math.min(shot.w, b ? b.w : shot.w) : shot.w, pad = 48;
+    const put = (x, y) => (body) => {
+      const el = body.ownerDocument.createElement('div');
+      comps.fill(el, what, shot);
+      el.setAttribute('style', `position: absolute; left: ${Math.round(x)}px; top: ${Math.round(y)}px; width: ${shot.full ? w + 'px' : 'max-content'}; z-index: 5`);
+      body.append(el, '\n');
+      comps.putStyle(body.ownerDocument, id, shot);
+    };
+    const last = (doc) => [...doc.querySelectorAll('[data-gamut-component]')].filter(n => n.parentElement === doc.body).pop();
+    if (b) {
+      b.pick = last;
+      const x = Math.max(0, Math.min(b.w - w, at.x - b.x - w / 2)), y = Math.max(0, at.y - b.y - shot.h / 2);
+      if (!(await editSource(b, (h) => N.withNode(h, [], 'body', put(x, y))))) b.pick = null;
+    } else {
+      const W = Math.max(160, w + pad * 2), H = Math.max(160, shot.h + pad * 2), name = N.labelOf({ hasAttribute: (k) => k === 'data-gamut-component', getAttribute: () => what.component.title + ' / ' + what.story.name });
+      const blank = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title></title>\n<meta name="artboard" content="width=${W},height=${H}">\n<style>body { margin: 0; background: #fff; color: #111; }</style>\n</head>\n<body>\n</body>\n</html>`;
+      const html = N.withNode(blank, [], 'body', (body) => { body.ownerDocument.title = name; put((W - w) / 2, (H - shot.h) / 2)(body); });
+      const r = await call('add', { name, html, at: { x: at.x - W / 2, y: at.y - H / 2 } }); if (!r) return;
+      await refresh();
+      const nb = boards.get(r.id); if (nb) { if (nb.next) nb.pick = last; select([r.id]); }
+      pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); });
+    }
+  }
+  async function swapStory(id) {
+    const el = nodeEl(), b = node && boards.get(node.board); if (!el) return;
+    const path = N.pathOf(el), tag = el.localName, got = await takeStory(id, b.w, el.getAttribute('data-gamut-theme'));
+    if (!got || !el.isConnected) { props.fill(); return; }
+    b.pick = (doc) => N.atPath(doc, path, tag);
+    if (!(await editSource(b, (h) => N.withNode(h, path, tag, (n) => { comps.fill(n, got.what, got.shot); comps.putStyle(n.ownerDocument, id, got.shot); })))) b.pick = null;
+  }
+  ipcRenderer.on(IPC.STORYBOOK_INSTANCES, () => { if (leftDock() === 'components' && canvas && isShown()) loadStories(); });
+
   const setFree = (on) => { const el = nodeEl(); if (el) editNode(on ? N.freeing(el) : N.settling); };
   function nudge(dx, dy) {
     const el = nodeEl(); if (!el) return;
@@ -549,6 +690,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
 
   // ── Putting icons and images on the canvas ──
   // On an artboard they're placed where you let go; on empty canvas they get an artboard of their own.
+  const itemIn = (gid) => (doc) => doc.querySelector(`[data-gamut-item="${gid}"]`);
   async function place(sources, at) {
     if (!sources.length) return;
     if (!canvas) return;
@@ -570,7 +712,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
       const first = made[0];
       const tags = made.map(m => m.tag(at.x - b.x - first.w / 2 + m.dx, at.y - b.y - m.h / 2, m.w, m.h)).join('\n');
       const ok = await editSource(b, (h) => (/<\/body\s*>(?![\s\S]*<\/body\s*>)/i.test(h) ? h.replace(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i, (m) => tags + '\n' + m) : h + '\n' + tags + '\n'));
-      if (ok) { if (b.frame && !b.next) { const el = b.frame.contentDocument.querySelector(`[data-gamut-item="${made[made.length - 1].gid}"]`); if (el) { pick(b, el); return; } } b.pick = made[made.length - 1].gid; select([b.id]); }
+      if (ok) { if (b.frame && !b.next) { const el = b.frame.contentDocument.querySelector(`[data-gamut-item="${made[made.length - 1].gid}"]`); if (el) { pick(b, el); return; } } b.pick = itemIn(made[made.length - 1].gid); select([b.id]); }
     } else {
       const pad = 48, w = Math.ceil(Math.max(160, dx - 16 + pad * 2)), h = Math.ceil(Math.max(160, Math.max(...made.map(m => m.h)) + pad * 2));
       const x0 = (w - (dx - 16)) / 2;
@@ -580,7 +722,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
       const r = await call('add', { name: name0, html, at: { x: at.x - w / 2, y: at.y - h / 2 } });
       if (!r) return;
       await refresh();
-      const nb = boards.get(r.id); if (nb) nb.pick = made[0].gid;
+      const nb = boards.get(r.id); if (nb) nb.pick = itemIn(made[0].gid);
       select([r.id]);
       pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); });
     }
@@ -601,7 +743,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     const b = sel.size === 1 ? boards.get([...sel][0]) : null;
     return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : { x: (view.clientWidth / 2 - cam.x) / cam.k, y: (view.clientHeight / 2 - cam.y) / cam.k };
   };
-  const dropOk = (e) => e.dataTransfer && [...e.dataTransfer.types].some(t => t === 'Files' || t === 'text/plain' || t === 'image/svg+xml');
+  const dropOk = (e) => e.dataTransfer && [...e.dataTransfer.types].some(t => t === comps.TYPE || t === 'Files' || t === 'text/plain' || t === 'image/svg+xml');
   view.addEventListener('dragover', (e) => {
     if (!dropOk(e)) return;
     e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy';
@@ -614,6 +756,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   view.addEventListener('drop', async (e) => {
     if (!dropOk(e)) return;
     e.preventDefault(); e.stopPropagation(); dropOff();
+    const story = e.dataTransfer.getData(comps.TYPE);
+    if (story) { placeStory(story, toWorld(e)); view.focus(); return; }
     const at = toWorld(e), text = e.dataTransfer.getData('image/svg+xml') || e.dataTransfer.getData('text/plain');
     const files = [...e.dataTransfer.files];
     const src = files.length ? await filesToSources(files) : /^\s*(<\?xml|<!--|<!doctype svg|<svg)/i.test(text) ? [{ name: 'Icon', svg: text }] : [];
@@ -642,6 +786,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     let el = doc.elementFromPoint(p.x - b.x, p.y - b.y);
     if (!el || el === doc.documentElement || el === doc.body) return null;
     el = N.pickable(el);
+    const comp = el.closest('[data-gamut-component]'), cur = nodeEl();   // a component is one thing until you've picked it
+    if (comp && !(cur && comp.contains(cur))) return { b, el: comp };
     for (let r; el && el !== doc.body && (r = el.getBoundingClientRect(), r.width * cam.k < TINY && r.height * cam.k < TINY);) el = el.parentElement;   // too small to mean
     return el && el !== doc.body && el !== doc.documentElement ? { b, el } : null;
   }
@@ -801,7 +947,10 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   $('ds-dup').addEventListener('click', () => (node ? duplicateNode() : duplicate()));
   $('ds-del').addEventListener('click', () => (node ? removeNode() : removeBoards()));
   const layersBtn = $('ds-layers-btn');
-  layersBtn.addEventListener('click', () => { savePrefs({ layers: !layersOn() }); paintDocks(); });
+  const compsBtn = $('ds-comps-btn');
+  const toggleDock = (which) => { savePrefs({ left: leftDock() === which ? '' : which }); paintDocks(); };
+  layersBtn.addEventListener('click', () => toggleDock('layers'));
+  compsBtn.addEventListener('click', () => { toggleDock('components'); if (leftDock() === 'components') loadStories(); });
   const pageBtn = $('ds-add-page');
   pageBtn.addEventListener('click', async () => {
     if (pageBtn.classList.contains('busy') || !canvas) return;
@@ -818,7 +967,17 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     } finally { pageBtn.classList.remove('busy'); pageBtn.textContent = 'Bring in page'; }
   });
 
+  const tokenPop = tokenList.create(panel);
+  const compList = comps.create($('ds-comps'), { place: (id) => placeStory(id, middle()), openStorybook, reload: () => loadStories(), setTheme: (value) => { themes = { ...themes, value }; savePrefs({ themes: { ...prefs.themes, [dir]: value } }); } });
   const props = inspector.create($('ds-props'), {
+    tokens: { list: tokensHere, open: (...a) => { loadTokens(); tokenPop.open(...a); }, close: () => tokenPop.hide(false), fonts: () => project.fonts, useFont },
+    component: {
+      info(el) {
+        const id = el.getAttribute('data-gamut-story'), at = compList.find(id);
+        return { id, name: el.getAttribute('data-gamut-component').split(' / ').pop(), variants: at ? at.component.stories : [] };
+      },
+      swap: swapStory,
+    },
     edit: change, free: setFree, up: pickUp, picker, done: () => view.focus(),
     resize(w, h) { const b = boards.get([...sel][0]); w = clamp(Math.round(w), 16, 8000); h = clamp(Math.round(h), 16, 8000); moveBoards({ [b.id]: { x: b.x, y: b.y, w, h, from: { x: b.x, y: b.y, w: b.w, h: b.h } } }); },
   });
@@ -831,7 +990,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     open, renameCanvas,
     pending: (d, id) => !!(waiting.get(d + '|' + id) || {}).size,
     shown() { ipcRenderer.send(IPC.DESIGN_WATCH, { on: true }); },
-    hidden() { if (typing) typing.end(); saveDirty(); picker()?.hide?.(); ipcRenderer.send(IPC.DESIGN_WATCH, { on: false }); },
+    hidden() { if (typing) typing.end(); saveDirty(); picker()?.hide?.(); tokenPop.hide(false); ipcRenderer.send(IPC.DESIGN_WATCH, { on: false }); },
     turnEnded,
   };
 }

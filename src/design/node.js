@@ -24,6 +24,7 @@ function withNode(html, path, tag, change) {
 }
 
 const isItem = (el) => el.hasAttribute('data-gamut-item');
+const isComponent = (el) => el.hasAttribute('data-gamut-component');   // from Storybook (src/design/components.js)
 // What a click on `el` means: an icon is one thing, not its paths.
 function pickable(el) {
   const item = el.closest('[data-gamut-item]');
@@ -37,13 +38,14 @@ const layerKids = (el) => (isItem(el) || el.namespaceURI === SVG_NS ? [] : [...e
 const ownText = (el) => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join(' ').replace(/\s+/g, ' ').trim();
 const INLINE = /^(a|abbr|b|br|cite|code|em|i|kbd|mark|q|s|small|span|strong|sub|sup|time|u)$/;
 // Text you can type over: it holds words itself, and nothing but inline bits around them.
-const hasText = (el) => el.namespaceURI !== SVG_NS && !isItem(el) && !!ownText(el) && [...el.querySelectorAll('*')].every(c => INLINE.test(c.localName));
+const hasText = (el) => el.namespaceURI !== SVG_NS && !isItem(el) && !isComponent(el) && !!ownText(el) && [...el.querySelectorAll('*')].every(c => INLINE.test(c.localName));
 
 const TAGS = { a: 'Link', aside: 'Sidebar', article: 'Article', button: 'Button', div: 'Box', figure: 'Figure', footer: 'Footer', form: 'Form', h1: 'Heading', h2: 'Heading', h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading', header: 'Header', hr: 'Line', img: 'Image', input: 'Field', label: 'Label', li: 'Item', main: 'Main', nav: 'Navigation', ol: 'List', p: 'Text', section: 'Section', select: 'Menu', span: 'Text', svg: 'Icon', table: 'Table', td: 'Cell', textarea: 'Field', th: 'Cell', tr: 'Row', ul: 'List', video: 'Video' };
 const short = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 // A layer's name: its words, else its class, else what it is.
 function labelOf(el) {
   if (isItem(el)) return el.querySelector('img') && el.querySelector('img').alt || 'Icon';
+  if (isComponent(el)) return short(el.getAttribute('data-gamut-component').replace(/^.*\/(?=[^/]*\/[^/]*$)/, '').trim(), 40);   // Button / Primary
   const t = hasText(el) ? el.textContent.replace(/\s+/g, ' ').trim() : '';
   if (t) return short(t, 32);
   const c = el.getAttribute('aria-label') || el.getAttribute('alt') || (el.classList[0] || '').replace(/[-_]+/g, ' ').trim() || el.id;
@@ -159,6 +161,6 @@ const recolour = (c) => (el) => {
 };
 
 module.exports = {
-  pathOf, atPath, withNode, pickable, layerKids, isItem, hasText, labelOf, describe, styleOf, isFree, freeAt, moveTo, freeing, settling,
+  pathOf, atPath, withNode, pickable, layerKids, isItem, isComponent, hasText, labelOf, describe, styleOf, isFree, freeAt, moveTo, freeing, settling,
   sizing, dropSlot, reorder, siblings, snap, svgOf, iconColour, recolour, num,
 };

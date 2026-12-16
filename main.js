@@ -7188,14 +7188,36 @@ const DESIGN_OPS = {
     return { targets, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit: r.edit || [], part: r.part || null }) };
   },
   capture: async (d, r) => captureToCanvas(d, r),
+  tokens: async (d) => designTokens(d).then(({ tokens, fonts }) => ({ tokens, fonts: fonts.map(f => f.family) })),
+  // A font of the project's, as @font-face rules for an artboard, its files kept with the canvas.
+  font: async (d, r) => {
+    const f = (await designTokens(d)).fonts.find(x => x.family === r.family), files = {}, css = [];
+    for (const face of f ? f.faces : []) {
+      const data = await designTokenFiles.fontFile(d, face); if (!data) continue;
+      const name = `${designs.slug(f.family, 'font')}-${css.length + 1}.${face.url.split('.').pop().toLowerCase()}`;
+      files[name] = data;
+      css.push(`@font-face { font-family: ${JSON.stringify(f.family)}; src: url("assets/fonts/${name}");${face.css ? ` ${face.css};` : ''} }`);
+    }
+    if (css.length) await designs.writeAssets(d, r.canvas, 'fonts', files);
+    return { css: css.join('\n') };
+  },
+  stories: async (d) => {
+    const sb = designStorybook(d);
+    if (!sb) return { none: true };
+    try { return { components: await designStories.readStories(sb.url), from: sb.from, url: sb.url }; }
+    catch (_) { return { failed: 'Storybook isn’t answering. It may still be starting.' }; }
+  },
+  story: async (d, r) => storyToCanvas(d, r),
+  themes: async (d, r) => { const sb = designStorybook(d); return { themes: sb ? await withStory(sb, { story: r.story }, (wc) => pageJS(wc, designStories.THEMES)) : null }; },
   build: async (d, r) => {
     const boards = [];
     for (const b of (r.boards || []).slice(0, 12)) {
       const file = designs.boardFile(d, r.canvas, b.id);
       const html = await fsp.readFile(file, 'utf8');
-      boards.push({ name: String(b.name), file, w: Math.round(b.w), h: Math.round(b.h), source: designs.sourceOf(html), image: await pictureOfBoard(file, b, `${r.canvas}-${b.id}`).catch((e) => { console.warn('[design] picture', e.message); return ''; }) });
+      boards.push({ name: String(b.name), file, w: Math.round(b.w), h: Math.round(b.h), source: designs.sourceOf(html), parts: designs.componentsOf(html), image: await pictureOfBoard(file, b, `${r.canvas}-${b.id}`).catch((e) => { console.warn('[design] picture', e.message); return ''; }) });
     }
-    return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ ask: String(r.ask || ''), boards, part: r.part || null, agentPath }) };
+    const parts = [...new Set(boards.flatMap(b => b.parts))];
+    return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ components: parts,  ask: String(r.ask || ''), boards, part: r.part || null, agentPath }) };
   },
 };
 ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
@@ -7206,8 +7228,50 @@ ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
     if (!op) return { error: 'Unknown request' };
     const out = await op(r.dir, r);
     return { dir: r.dir, ...out };
-  } catch (e) { console.warn('[design]', r.op, e); return { error: String((e && e.message) || e) }; }
+  } catch (e) { console.warn('[design]', r.op, e); return { error: String((e && e.message) || e).split('\n')[0].replace(/^(Uncaught )?Error: /, '') }; }
 });
+const designTokenFiles = require('./src/design/tokens');
+const designStories = require('./src/design/stories');
+const dsTokens = new Map();   // project → { at, got }: reading a big repo takes seconds
+function designTokens(d) {
+  const had = dsTokens.get(d);
+  if (had && Date.now() - had.at < 60000) return had.got;
+  const got = designTokenFiles.readTokens(d, (args) => gitIn(d, args, 60000)).catch((e) => { dsTokens.delete(d); throw e; });
+  dsTokens.set(d, { at: Date.now(), got });
+  return got;
+}
+// The project's own Storybook, or the one that's open, saying whose it is.
+function designStorybook(d) {
+  const url = storybookUrlFor(d); if (!url) return null;
+  const sb = [...sbServers.values()].find(s => s.url === url), own = (p) => platform.toWslPath(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+  return { url, from: sb && sb.dir && own(sb.dir) !== own(d) ? path.basename(String(sb.dir).replace(/[\\/]+$/, '')) : '' };
+}
+// Storybook's preview, in a window of its own that's never shown. `work(wc)` once the story's drawn.
+async function withStory(sb, { story, width, globals }, work) {
+  if (!/^[\w-]+$/.test(String(story))) throw new Error('That isn’t a story.');
+  const win = new BrowserWindow({ show: false, width: Math.min(2400, Math.max(320, Math.round(width) || 1000)), height: 900, useContentSize: true, frame: false, skipTaskbar: true, webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'design-story' } });
+  const wc = win.webContents, late = (ms, text) => new Promise((_, no) => setTimeout(() => no(new Error(text)), ms));
+  try {
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.setAudioMuted(true);
+    const set = globals && /^[\w-]+$/.test(globals.key) && /^[\w -]+$/.test(globals.value) ? `&globals=${globals.key}:${encodeURIComponent(globals.value)}` : '';
+    await Promise.race([win.loadURL(`${sb.url.replace(/\/$/, '')}/iframe.html?id=${story}&viewMode=story${set}`), late(30000, 'Storybook took too long to answer.')]);
+    await Promise.race([pageJS(wc, designStories.READY), late(40000, 'That story took too long to load.')]);
+    return await Promise.race([work(wc), late(60000, 'That story took too long to copy.')]);
+  } finally { if (!win.isDestroyed()) win.destroy(); }
+}
+// One story as it's drawn, its files with the canvas.
+async function storyToCanvas(d, { canvas, story, width, globals }) {
+  const sb = designStorybook(d);
+  if (!sb) return { error: 'Storybook isn’t running any more.' };
+  const shot = await withStory(sb, { story, width, globals }, (wc) => pageJS(wc, require('./src/design/capture-inject').getCaptureScript({ story: true })));
+  const sub = 'story-' + designs.slug(story, 'story') + (globals ? '-' + designs.slug(globals.value, 'theme') : ''), files = {};
+  for (const f of shot.files) files[f.name] = Buffer.from(f.b64, 'base64');
+  if (shot.files.length) await designs.writeAssets(d, canvas, sub, files);
+  for (const k of ['html', 'top', 'body']) shot[k] = shot[k].replaceAll('GAMUT-ASSETS/', `assets/${sub}/`);
+  delete shot.files;
+  return shot;
+}
 // A picture of an artboard, for the agent that builds it: drawn in a window of its own that's never
 // shown, with scripts off as on the canvas. → the PNG's path, in the temp folder.
 async function pictureOfBoard(file, { w, h }, name) {
@@ -7221,6 +7285,7 @@ async function pictureOfBoard(file, { w, h }, name) {
     win.setContentSize(w, h);
     await Promise.race([win.loadFile(file), wait(8000)]);   // a slow image doesn't hold it up
     wc.on('will-navigate', (e) => e.preventDefault());
+    await wc.insertCSS('::-webkit-scrollbar { display: none }');   // as on the canvas
     await wait(350);
     let img = await Promise.race([wc.capturePage(), wait(5000)]);
     if (!img || img.isEmpty()) throw new Error('nothing was drawn');

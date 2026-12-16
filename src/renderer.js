@@ -6954,6 +6954,7 @@ window.__design = require('./design/canvas').init({
   toast: (t) => showToast(t, { duration: 5000 }),
   isShown: () => tabsConfig.find(t => t.id === activeViewTabId)?.type === 'design',
   picker: () => sharedColorPicker,
+  openStorybook: () => { const t = tabsConfig.find(x => x.type === 'storybook'); if (t) activateViewTab(t.id); },
   onTitle: (canvas, title) => window.__projectTabs?.designTitled(canvas, title),
   onPending: () => window.__projectTabs?.render(),
 });

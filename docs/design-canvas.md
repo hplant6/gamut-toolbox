@@ -1,7 +1,7 @@
 # Design canvas
 
 An endless canvas of artboards, each a real HTML page. Every canvas is a tab in the app bar, beside
-the projects; the button next to + starts one or reopens one. Built in steps; steps 1 and 2 are done.
+the projects; the button next to + starts one or reopens one. Built in steps; steps 1 to 3 are done.
 
 ## Files
 
@@ -23,8 +23,10 @@ An artboard's name is its `<title>`; its size is `<meta name="artboard" content=
 | `src/design/canvas.js` | The canvas: camera, artboards, selection, prompt bar, undo (renderer) |
 | `src/design/node.js` | Elements inside an artboard: finding them, layout, order, snapping, icon colors |
 | `src/design/inspector.js`, `layers.js` | The properties panel and the layers list |
+| `src/design/tokens.js`, `token-list.js` | The project's design tokens: reading them, and the list to pick one from |
+| `src/design/stories.js`, `components.js` | Storybook: its stories and themes; the Components panel, and putting one in an artboard |
 | `src/design/svg.js` | Cleans, sizes and wraps dropped SVGs and images |
-| `src/design/capture-inject.js` | "Bring in page": a still of the Browser's page |
+| `src/design/capture-inject.js` | "Bring in page": a still of the Browser's page; with `story`, of one Storybook component |
 | `main.js`, "Design canvas" | `IPC.DESIGN` operations, the capture, the polled watcher |
 
 ## Rules to keep
@@ -49,7 +51,25 @@ each (`pictureOfBoard` in `main.js`, in the temp folder) and how to turn a drawi
 code. An artboard brought in from the Browser remembers its page (`<meta name="gamut-source">`), so the
 agent changes that page instead of adding one.
 
+## The project's tokens
+
+Tokens are the CSS custom properties in the project's stylesheets. Picking one writes `var(--name)`
+(or `hsl(var(--name))`, as the project does) on the element. Artboards stand alone, so what the token
+is worth goes with it, in `<style data-gamut-tokens>`.
+
+## Storybook components
+
+A story is opened in a hidden window and copied as it's drawn: its markup, and only the CSS that applies
+to it. On the artboard it's a `[data-gamut-component]` with a `<style data-gamut-story>`, one per story and theme.
+
+- That sheet is fenced with `@scope`. Inside it, `all: revert-layer` drops the artboard's own rules, and
+  each `:not(#_)` stands for one of the project's cascade layers. An svg's attributes count as the artboard's
+  styles, so `attrRules` says them again.
+- It's a picture of the component, not the live thing: menus don't open. **Build this** names the real
+  component, its story and its file, so the agent uses it.
+- A Storybook with a theme switch (a toolbar global named theme, mode or scheme) gets a Theme menu. One that
+  shows both at once starts on light.
+
 ## Next
 
-3. The project's tokens in the pickers; Storybook components.
 4. PNG/PDF export, copying to Figma.

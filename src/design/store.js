@@ -60,6 +60,13 @@ function sourceOf(html) {
   return /^(https?|file):\/\/[^\s`"<>]+$/i.test(url) ? url : '';
 }
 
+// The Storybook components placed on an artboard: ["Button / Primary (./src/Button.tsx)"].
+function componentsOf(html) {
+  const out = new Set(), at = (tag, k) => unescape((new RegExp(`\\b${k}="([^"]*)"`).exec(tag) || [])[1] || '').replace(/[`\n]/g, ' ').slice(0, 200);
+  for (const [tag] of html.matchAll(/<\w[^>]*\bdata-gamut-component="[^>]*>/g)) { const n = at(tag, 'data-gamut-component'), f = at(tag, 'data-gamut-file'); if (n) out.add(`"${n}"${f ? ` (\`${f}\`)` : ''}`); }
+  return [...out];
+}
+
 async function readLayout(dir) {
   try {
     const raw = JSON.parse(await fsp.readFile(path.join(dir, 'canvas.json'), 'utf8'));
@@ -217,6 +224,7 @@ const RULES = [
   'Draw icons and simple graphics as inline `<svg>`. Other files go in the canvas\'s `assets/` folder, linked relatively. Don\'t link stock photos or placeholder-image services.',
   'Use this project\'s own design system when it has one (its tokens, fonts, components, spacing: look before you draw). Copy the values in as CSS custom properties in `:root`, under their real names.',
   'Use real, specific copy, never lorem ipsum, and don\'t invent facts about the product. Structure it with semantic elements and flex/grid, and give the main parts clear class names: the user edits these by hand and they may become the real code.',
+  'Elements with `data-gamut-component` are the project\'s own components, placed from its Storybook; each one\'s styles are in its `<style data-gamut-story>`. You can move them and change their words. Don\'t redraw them or edit that sheet: restyle one only when asked, with inline styles.',
   'Leave elements with a `data-gamut-item` attribute where they are: the user placed them by hand.',
   'Write only the `.html` files. `canvas.json` is Gamut\'s (it places new artboards itself).',
 ];
@@ -256,7 +264,7 @@ function composePrompt({ dir, ask, targets = [], edit = [], part = null, agentPa
 
 // The message behind Build this: a mockup into the project's real code.
 // boards: [{ name, file, w, h, image, source }]; `part`: just this element of the one board.
-function composeBuild({ ask, boards, part = null, agentPath = (p) => p }) {
+function composeBuild({ ask, boards, part = null, components = [], agentPath = (p) => p }) {
   const one = boards.length === 1, src = [...new Set(boards.map(b => b.source).filter(Boolean))];
   const it = part ? `"${part.label}"` : one ? 'this design' : 'these designs';
   const lines = [
@@ -270,6 +278,7 @@ function composeBuild({ ask, boards, part = null, agentPath = (p) => p }) {
     '- Look at the picture and the HTML first, then at how this project builds its UI. Use its framework, components, tokens, icons and file layout. Where the design has a value the project has a token for, use the token.',
     '- The HTML is a drawing, not code to paste in: fixed sizes and one-off inline styles show the intent. Make it work at other widths, and keep to the design at this one.',
     '- Elements with `data-gamut-item` were dropped in by hand (icons, images): give them a proper place in the layout, and keep their files the way the project keeps its own.',
+    ...(components.length ? [`- These are this project's own Storybook components (elements with \`data-gamut-component\`): ${components.join(', ')}. Use the real components, with the props that story uses. Don't rebuild them from the HTML. Where one was changed by hand (its \`style\`, its words), do that the way the component allows.`] : []),
     '- Give it the behavior it implies (links, hover and focus, menus, form checks) with the project\'s real data where it exists. Don\'t invent features or data: say what\'s missing.',
     '- If it isn\'t clear where this belongs in the project, ask before building.',
     '- Leave the `designs/` folder alone.',
@@ -279,7 +288,7 @@ function composeBuild({ ask, boards, part = null, agentPath = (p) => p }) {
 }
 
 module.exports = {
-  composeBuild, sourceOf,
+  composeBuild, sourceOf, componentsOf,
   SIZES, GAP, ROW_GAP, ID_RE, slug, rootOf, dirOf, boardFile, metaOf, listCanvases, createCanvas, renameCanvas, readCanvas,
   moveBoards, saveBoard, addBoard, freeBoardId, writeAssets, fingerprint, agentLines, composePrompt,
 };
