@@ -4074,7 +4074,7 @@ function appendLinkified(container, plain) {
         if (proj) activateViewTab(proj.id);
       }
       // …and if the chat is filling the pane (single-pane chat), restore the split.
-      if (panelCollapsed && activePane === 'chat') userSetPane(null);   // user opened it → also ends a chat-first project's chat-only mode
+      if (panelCollapsed && activePane === 'chat') setSinglePane(null);
     });
     container.appendChild(a);
     container.appendChild(linkCopyButton(url));
@@ -4235,7 +4235,6 @@ function acpFinalizeStream(s) {
     if (text) {
       (s._turn = s._turn || { texts: [], steps: [] }).texts.push(text);   // the turn's replies (voice summaries)
       addReplyMeta(s, bubble, text);
-      window.__cfScan?.(s, text);   // chat-first project: a posted localhost URL may be ready to show
       // Re-render when there's something to format: code fences, inline code, a bare
       // URL (linkified), or a GFM table.
       if (s.streamTextEl && (/```|`[^`\n]+`|https?:\/\//.test(text) || HAS_TABLE_RE.test(text))) renderRichText(s.streamTextEl, text);
@@ -5190,19 +5189,13 @@ function setSinglePane(pane) {
 }
 
 // << toggles between the split view and single-pane (browser by default).
-// Pane changes made by hand. A chat-first new project stops being chat-first once the
-// user opens the Browser themselves (window.__cfUserPane, set up with the projects).
-function userSetPane(pane) {
-  setSinglePane(pane);
-  window.__cfUserPane?.(pane === 'chat');
-}
-btnPanelToggle.addEventListener('click', () => userSetPane(panelCollapsed ? null : 'browser'));
+btnPanelToggle.addEventListener('click', () => setSinglePane(panelCollapsed ? null : 'browser'));
 // Border close buttons collapse the split view into single-pane browser.
-document.querySelectorAll('.border-close').forEach(b => b.addEventListener('click', () => userSetPane('browser')));
+document.querySelectorAll('.border-close').forEach(b => b.addEventListener('click', () => setSinglePane('browser')));
 // Collapsed-strip tabs swap which pane fills the main area (full-width), staying collapsed.
-document.querySelectorAll('.cn-label').forEach(b => b.addEventListener('click', () => userSetPane(b.dataset.pane === 'chat' ? 'chat' : 'browser')));
+document.querySelectorAll('.cn-label').forEach(b => b.addEventListener('click', () => setSinglePane(b.dataset.pane === 'chat' ? 'chat' : 'browser')));
 // Strip "open" button (>>) returns to the original two-column split.
-document.getElementById('btn-open-strip')?.addEventListener('click', () => userSetPane(null));
+document.getElementById('btn-open-strip')?.addEventListener('click', () => setSinglePane(null));
 
 // ── Settings dropdown ─────────────────────────────────────────────
 // ── Custom window controls (frameless titlebar) ──────────────────
@@ -13575,9 +13568,10 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     updateChip();
     if (typeof onProjectChanged === 'function') onProjectChanged();   // swap the visible session tabs to this project
     if (window.__slidersProjectChanged) window.__slidersProjectChanged();   // pinned Sliders panel follows too
+    // Nothing of its own to show yet (a new project): the Browser's empty screen, not the page of the one you left.
+    if (switching && leaving && !entry.lastUrl && !(entry.servers || []).length) ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'about:blank');
     if (switching) switchProjectServers(leaving, entry.id);   // servers + Storybook follow the project
     companionDesk();   // the phone's desktop card follows too
-    applyChatFirst();   // a new project opens chat-only until it has something to show
   }
 
   // ── Project switch: (optionally) tear down, then bring up (one awaited sequence) ──
@@ -13772,129 +13766,6 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       addServer(project.id, { name: info.comm || 'dev', cmd: info.cmd || '', cwd: info.dir, port: +port, runIn: 'wsl', docker: info.docker });
     }
   }
-
-  // ── Chat-first new projects ─────────────────────────────────────
-  // A brand-new project has nothing to show yet, so it opens in the existing chat-only
-  // single-pane layout with the Browser blanked (no stale page from the last project).
-  // Once something answers — a localhost URL the agent posted, or a server running in
-  // the project's folder — the chat ASKS whether to open it. The page is preloaded in
-  // the hidden view meanwhile, so "Open browser" slides the split back open onto a page
-  // that's already drawn. p.chatFirst is localStorage-only (not in the manifest) and
-  // survives project switches until the reveal, or until the user leaves chat-only
-  // mode themselves (they've taken control of the layout).
-  const CF_URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::(\d{2,5}))?(?:\/[^\s)\]>"'`]*)?/gi;
-  let cfApplied = false;            // we put the UI into chat-only mode (so we may undo it)
-  let cfTimer = null, cfTick = 0, cfBusy = false, cfCard = null;
-  const cfUrls = new Map();         // projectId → Set(url) the agent posted
-  const cfOffered = new Set();      // 'projectId|url' already asked about this session
-
-  function markChatFirst(id) { if (id) updateProject(id, p => { p.chatFirst = true; }); }
-  function clearChatFirst(id) {
-    if (id && getProject(id)?.chatFirst) updateProject(id, p => { delete p.chatFirst; });
-    cfUrls.delete(id);
-    stopCfPoll(); removeCfCard(); cfReadyPulse(false);
-    cfApplied = false;
-  }
-  // Called on every activation: enter chat-only for a chat-first project, and undo
-  // it when switching away to a normal one (only if we were the ones who set it).
-  function applyChatFirst() {
-    const p = activeProject();
-    removeCfCard(); cfReadyPulse(false);
-    if (p && p.chatFirst) {
-      ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'about:blank');
-      cfApplied = true;
-      setSinglePane('chat');
-      startCfPoll();
-    } else {
-      stopCfPoll();
-      if (cfApplied) { cfApplied = false; setSinglePane(null); }
-    }
-  }
-  // The user changed panes by hand. Still chat-only → nothing to do; anything else
-  // means they've opened the Browser themselves, so the project is no longer chat-first.
-  window.__cfUserPane = (stillChat) => {
-    const p = activeProject();
-    if (!stillChat && p && p.chatFirst) clearChatFirst(p.id);
-  };
-  // Scan a finished agent message for localhost URLs (finalized text, so a URL is
-  // never caught half-streamed).
-  window.__cfScan = (s, text) => {
-    const id = (s && s.projectId) || getActiveId();
-    const p = id && getProject(id);
-    if (!p || !p.chatFirst || !text) return;
-    let set = cfUrls.get(id);
-    for (const m of text.matchAll(CF_URL_RE)) {
-      const url = m[0].replace(/[.,;:!?]+$/, '').replace('0.0.0.0', 'localhost');
-      if (!set) cfUrls.set(id, set = new Set());
-      set.add(url);
-    }
-    if (set && set.size && id === getActiveId()) cfCheck();
-  };
-
-  function startCfPoll() { if (!cfTimer) { cfTick = 0; cfTimer = setInterval(cfCheck, 3000); cfCheck(); } }
-  function stopCfPoll() { clearInterval(cfTimer); cfTimer = null; }
-  async function cfCheck() {
-    if (cfBusy || cfCard) return;
-    const p = activeProject();
-    if (!p || !p.chatFirst) { stopCfPoll(); return; }
-    cfBusy = true;
-    try {
-      // Every other tick, pull in servers the agent started inside the project folder.
-      if (cfTick++ % 2 === 0) await adoptForeignServers(p);
-      const cur = getProject(p.id) || p;
-      const urls = [...(cfUrls.get(p.id) || [])];
-      (cur.servers || []).forEach(s => { if (s.port && s.role !== 'storybook') urls.push('http://localhost:' + s.port); });
-      const fresh = urls.filter(u => !cfOffered.has(p.id + '|' + u));
-      if (!fresh.length) return;
-      const portOf = (u) => { const m = /^https?:\/\/[^/:]+:(\d{2,5})/i.exec(u); return m ? +m[1] : 80; };
-      const ports = [...new Set(fresh.map(portOf))];
-      let running = {};
-      try { ({ running } = await ipcRenderer.invoke(IPC.SERVER_STATUS, { ports })); } catch (_) {}
-      let url = null;
-      for (const u of fresh.filter(u => running && running[portOf(u)])) {
-        // A Storybook isn't "your app" — its links go to the Storybook panel instead.
-        let sb = false;
-        try { sb = await ipcRenderer.invoke(IPC.STORYBOOK_IS_PORT, { port: portOf(u) }); } catch (_) {}
-        if (sb) { cfOffered.add(p.id + '|' + u); continue; }
-        url = u; break;
-      }
-      if (url && getActiveId() === p.id && getProject(p.id)?.chatFirst) offerReveal(p, url);
-    } finally { cfBusy = false; }
-  }
-
-  // The ask: an inline card at the end of the active chat (or a floating card when
-  // the active tab isn't an ACP chat). Preloads the page so the reveal lands drawn.
-  function offerReveal(p, url) {
-    cfOffered.add(p.id + '|' + url);
-    ipcRenderer.send(IPC.BROWSER_NAVIGATE, url);   // hidden while chat-only → loads off-screen
-    cfReadyPulse(true);
-    const s = sessions.get(activeId);
-    const inChat = !!(s && s.msgsEl);
-    const card = document.createElement('div');
-    card.className = inChat ? 'acp-msg assistant cf-offer' : 'pc-prompt cf-offer';
-    const text = document.createElement('div'); text.className = inChat ? 'acp-msg-text' : 'pc-text';
-    text.append('Your app is running at ');
-    const code = document.createElement('code'); code.textContent = url;
-    text.append(code, '. Open it in the Browser?');
-    const acts = document.createElement('div'); acts.className = 'cf-acts';
-    const yes = document.createElement('button'); yes.className = 'modal-btn-confirm'; yes.textContent = 'Open browser';
-    const no  = document.createElement('button'); no.className  = 'modal-btn-cancel';  no.textContent  = 'Not yet';
-    yes.addEventListener('click', () => {
-      clearChatFirst(p.id);
-      setSinglePane(null);   // the existing split slide — page is already loaded behind it
-    });
-    no.addEventListener('click', () => { removeCfCard(); cfCheck(); });   // keep watching for other URLs; BROWSER tab stays lit
-    acts.append(yes, no);
-    card.append(text, acts);
-    if (inChat) { s.msgsEl.appendChild(card); acpScrollEnd(s); } else mountDropPrompt(card);
-    cfCard = card;
-  }
-  function removeCfCard() { if (cfCard) { cfCard.remove(); cfCard = null; } }
-  // Light up the collapsed strip's BROWSER tab so the preview is discoverable after "Not yet".
-  function cfReadyPulse(on) {
-    document.querySelector('.cn-label[data-pane="browser"]')?.classList.toggle('cf-ready', !!on);
-  }
-  setTimeout(applyChatFirst, 0);   // a chat-first project that was active at last quit
 
   function removeProject(id) {
     const list = loadProjects().filter(p => p.id !== id);
@@ -14429,11 +14300,9 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
 
     // Turn a folder into a tracked project (repo remote/branch prefilled into the manifest).
     // moveChat: the agent asked for this project, so switch to it and bring its chat along.
-    // chatFirst: the agent asked for a brand-new project — open it chat-only (see applyChatFirst).
-    function adoptDirAsProject(dir, info, moveChat = false, chatFirst = false) {
+    function adoptDirAsProject(dir, info, moveChat = false) {
       const entry = registerProject(dir, (info && info.name) || undefined);
       if (entry && info && info.remote) updateProject(entry.id, p => { p.repo = { remote: info.remote, branch: info.branch }; });
-      if (entry && chatFirst) markChatFirst(entry.id);
       if (entry && moveChat) { adoptActiveSession(entry.id); activateProjectById(entry.id); }
       renderMenu();
     }
@@ -14441,7 +14310,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     // came from. A branch of this repo becomes a git worktree next to it (main picks the
     // folder; the user is only asked whether it's a new project). Returns main's result
     // ({ dir, branch, … }) or null after telling the user why it failed.
-    async function createWorktreeProject(t, name, { moveChat = false, chatFirst = false } = {}) {
+    async function createWorktreeProject(t, name, { moveChat = false } = {}) {
       // Usually seconds (a fetch and a worktree of the repo's copy); the first time a repo is
       // seen it's copied whole, which can take a while.
       const busy = showToast('Creating the project folder…', { spinner: true });
@@ -14452,7 +14321,6 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       const entry = registerProject(res.dir, (name || '').trim() || `${nameFor(t.dir)} (${res.branch})`);
       const remote = res.remote || t.remote;   // the repo it's a worktree of (another one, for a `repo` signal)
       if (entry && remote) updateProject(entry.id, p => { p.repo = { remote, branch: res.branch }; });
-      if (entry && chatFirst) markChatFirst(entry.id);
       if (entry && moveChat) adoptActiveSession(entry.id);
       if (entry) activateProjectById(entry.id);
       renderMenu();
@@ -14541,12 +14409,12 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
           onCreate: async (picked) => {
             saveDecision(key, 'project');
             if (onBranch) {
-              const res = await createWorktreeProject(t, picked, { moveChat: true, chatFirst: true });
+              const res = await createWorktreeProject(t, picked, { moveChat: true });
               if (!res) { routeToSession(asker && asker.id, `Gamut Toolbox: the user wants "${picked}" as a new project, but its folder could not be created — say so, and carry on here for now.`); return { handled: true }; }
               await moveChatInto(asker, res.dir, `Gamut Toolbox: "${picked}" is a new project in its own folder, ${res.dir} — a git worktree of ${res.remote ? res.remote : 'this repo'} on branch "${res.branch}"${res.existed ? ' (it already had one)' : ''}. Work only there; the old folder belongs to the previous project.${res.existed ? '' : ' It is a fresh checkout, so install dependencies before starting a dev server.'}${res.note ? ' ' + res.note : ''}`);
               return { handled: true };
             }
-            adoptDirAsProject(t.dir, { ...t, name: picked }, true, true);
+            adoptDirAsProject(t.dir, { ...t, name: picked }, true);
             await moveChatInto(asker, t.dir, `Gamut Toolbox: "${picked}" is a new project at ${t.dir}. Work only there from now on.`);
             return { handled: true };
           },
@@ -15010,7 +14878,6 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
       if (!res || !res.ok) { showToast('Create failed: ' + ((res && res.error) || 'unknown'), { duration: 6000 }); return; }
       const created = registerProject(res.dir, res.name);
       if (created) updateProject(created.id, x => { x.lifecycle = 'keep'; });   // a blank project isn't a one-off PR
-      markChatFirst(created && created.id);   // nothing to show yet → chat-only until the agent serves something
       activateProject(res.dir, res.name);
       renderMC();
       showToast('Created ' + res.name, { duration: 4000 });
@@ -15300,7 +15167,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     showDesignView: () => {
       const t = tabsConfig.find(x => x.type === 'design');
       if (t && t.id !== activeViewTabId) activateViewTab(t.id);
-      if (panelCollapsed && activePane === 'chat') userSetPane(null);
+      if (panelCollapsed && activePane === 'chat') setSinglePane(null);
     },
     toast: (t) => showToast(t, { duration: 5000 }),
     pauseProject: (p) => pauseProjectServers(p),
@@ -15684,7 +15551,7 @@ ipcRenderer.on(IPC.STORYBOOK_SHOW, (_, { url } = {}) => {
   sbSetupOpen = false;
   if (activeViewTabId !== t.id) activateViewTab(t.id);
   renderSbTab();
-  if (panelCollapsed && activePane === 'chat') userSetPane(null);
+  if (panelCollapsed && activePane === 'chat') setSinglePane(null);
 });
 ipcRenderer.on(IPC.STORYBOOK_INSTANCES, (_, { instances, activeId } = {}) => {
   sbInstances = instances || [];

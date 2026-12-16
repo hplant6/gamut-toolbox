@@ -5077,7 +5077,6 @@ async function routeToStorybook(target) {
   return true;
 }
 
-ipcMain.handle(IPC.STORYBOOK_IS_PORT, async (_, { port } = {}) => { const p = safePort(port); return p !== null && await isStorybookPort(p); });
 
 let navSeq = 0;   // the Storybook probe is async — only the latest navigation may land
 ipcMain.on(IPC.BROWSER_NAVIGATE, async (_, url) => {
