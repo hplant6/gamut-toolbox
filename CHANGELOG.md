@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.33.1] - 2026-12-16
+
+### Added
+- **Voice mode types as you talk.** What you’re saying appears under the ring while you say it, and settles into an editable phrase when you pause, so you can see it’s hearing you right.
+- **Pick your microphone.** Settings → Voice has a Microphone list, kept on this computer and used by voice mode and the Cued mic. Voice mode shows the one it’s listening with in the lower-right corner; click it to change. A picked mic that’s unplugged falls back to the system’s default, and Gamut goes back to it when it returns.
+
+### Changed
+- **Projects always open in two columns**, chat and Browser. A new project used to open with only the chat, and stay that way each time you came back, until you opened the Browser. One with nothing to show yet has the Browser’s empty screen. The “Your app is running” card went with it.
+
+### Fixed
+- **Voice mode no longer keeps hold of the wrong mic.** Closing it while the mic was still starting could leave that mic open, and the next time listen to it again. It now always lets go, and follows the system’s default when that changes.
+- **Words on screen are always sent.** The recogniser sometimes got nothing from a short recording, and Send then said it didn’t catch that; what you saw as you talked is used instead.
+- **Voice mode’s volume slider works again.** It had shrunk to the width of its icon, so a click on it muted the voice.
+
 ## [1.33.0] - 2026-12-16
 
 ### Added
