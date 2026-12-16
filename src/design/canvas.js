@@ -19,6 +19,7 @@ const layersList = require('./layers');
 const tokenFiles = require('./tokens');
 const tokenList = require('./token-list');
 const comps = require('./components');
+const exporter = require('./export');
 
 const LS = 'cathode-design';
 const MIN_K = 0.04, MAX_K = 8;
@@ -918,6 +919,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     else if (mod && ((key === 'z' && e.shiftKey) || key === 'y')) { did(); redoLast(); }
     else if (mod && key === 'z') { did(); undoLast(); }
     else if (mod && key === 'd') { did(); if (node) duplicateNode(); else if (sel.size) duplicate(); }
+    else if (mod && e.shiftKey && key === 'e') { did(); exportSel(); }
     else if (mod && key === 'a') { did(); select([...boards.keys()]); }
     else if (mod || e.altKey) return;
     else if ((key === 'delete' || key === 'backspace') && sel.size) { did(); if (node) removeNode(); else removeBoards(); }
@@ -946,6 +948,23 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   $('ds-fit').addEventListener('click', () => fit());
   $('ds-dup').addEventListener('click', () => (node ? duplicateNode() : duplicate()));
   $('ds-del').addEventListener('click', () => (node ? removeNode() : removeBoards()));
+  const exportBtn = $('ds-export');
+  async function exportSel() {
+    if (!sel.size || !canvas || exportBtn.classList.contains('busy')) return;
+    const r = exportBtn.getBoundingClientRect(), here = dir + '|' + canvas, el = nodeEl();
+    const got = await call('exportMenu', { x: r.left, y: r.bottom + 4, count: sel.size, part: !!el }); if (!got || !got.pick) return;
+    exportBtn.classList.add('busy'); exportBtn.textContent = 'Exporting…';
+    try {
+      await settled();   // what you just changed is in it
+      if (here !== dir + '|' + canvas) return;
+      const list = [...sel].map(id => boards.get(id)).filter(Boolean).sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, name, w, h, html }) => ({ id, name, w, h, html, shown: frameHtml(html) }));
+      let part = null;
+      if (el && el.isConnected) { const b = el.getBoundingClientRect(); part = { label: N.labelOf(el), path: N.pathOf(el), tag: el.localName, rect: { x: b.left, y: b.top, width: b.width, height: b.height } }; }
+      if (list.length) await exporter.run(got.pick, { boards: list, part, base, call, toast });
+    } catch (e) { console.warn('[design] export', e); toast(`That couldn’t be exported: ${e.message}`); }
+    finally { exportBtn.classList.remove('busy'); exportBtn.textContent = 'Export'; }
+  }
+  exportBtn.addEventListener('click', exportSel);
   const layersBtn = $('ds-layers-btn');
   const compsBtn = $('ds-comps-btn');
   const toggleDock = (which) => { savePrefs({ left: leftDock() === which ? '' : which }); paintDocks(); };

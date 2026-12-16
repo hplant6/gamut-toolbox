@@ -1,7 +1,7 @@
 # Design canvas
 
 An endless canvas of artboards, each a real HTML page. Every canvas is a tab in the app bar, beside
-the projects; the button next to + starts one or reopens one. Built in steps; steps 1 to 3 are done.
+the projects; the button next to + starts one or reopens one. All four planned steps are built.
 
 ## Files
 
@@ -27,6 +27,7 @@ An artboard's name is its `<title>`; its size is `<meta name="artboard" content=
 | `src/design/stories.js`, `components.js` | Storybook: its stories and themes; the Components panel, and putting one in an artboard |
 | `src/design/svg.js` | Cleans, sizes and wraps dropped SVGs and images |
 | `src/design/capture-inject.js` | "Bring in page": a still of the Browser's page; with `story`, of one Storybook component |
+| `src/design/export.js`, `to-svg.js`, `export.html` | Export: what's exported, an artboard as SVG or one HTML file, and the hidden window the SVG is made in |
 | `main.js`, "Design canvas" | `IPC.DESIGN` operations, the capture, the polled watcher |
 
 ## Rules to keep
@@ -70,6 +71,15 @@ to it. On the artboard it's a `[data-gamut-component]` with a `<style data-gamut
 - A Storybook with a theme switch (a toolbar global named theme, mode or scheme) gets a Theme menu. One that
   shows both at once starts on light.
 
-## Next
+## Export
 
-4. PNG/PDF export, copying to Figma.
+**Export** (Ctrl+Shift+E) saves the selected artboards, or one element, as PNG (1× or 2×), SVG, PDF (a page
+each) or one HTML file, and copies a single one as PNG or for Figma.
+
+- **Copy for Figma** puts SVG code on the clipboard; Figma makes layers of it on paste. They're positioned
+  layers, with no auto layout or components.
+- `to-svg.js` measures a copy of the artboard and writes rects, text, paths and pictures, with layers named
+  as in the Layers panel. Left out, and said so in the message: inner shadows, blurs, filters, masks, conic gradients.
+- It's measured in `export.html` at 2×, not in the app's window, where the screen's own scale changes line widths.
+- Text keeps its font's name, so Figma needs that font. Icon-font glyphs become pictures.
+- Figma's MCP server has `html_to_figma`, which takes one self-contained HTML file: that's the HTML export. Not tried.

@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- A window that's never shown, where artboards become SVG (src/design/to-svg.js). It's laid out at
+     2×, whatever the screen's own scale, so a 1px line is 1px in the SVG. Artboards are put in a frame
+     without allow-scripts, as on the canvas: this page has Node. -->
+<html><head><meta charset="utf-8"><title>Export</title></head><body></body>
+<script>
+  const { toSvg, reader } = require('./to-svg');
+  window.make = async ({ html, base, opts }) => {
+    try { return await toSvg(html, { ...opts, readFile: reader(base) }); } catch (e) { return { error: e.message, stack: e.stack }; }
+  };
+</script></html>

@@ -7219,6 +7219,55 @@ const DESIGN_OPS = {
     const parts = [...new Set(boards.flatMap(b => b.parts))];
     return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ components: parts,  ask: String(r.ask || ''), boards, part: r.part || null, agentPath }) };
   },
+  // Export (src/design/export.js): its menu, where to save, the saving, and copying.
+  exportMenu: (d, { x, y, count, part }) => new Promise((done) => {
+    const item = (label, pick, enabled = true) => ({ label, enabled, click: () => done({ pick }) }), one = count === 1;
+    Menu.buildFromTemplate([
+      item('Copy for Figma', 'copy-svg', one), item('Copy as PNG', 'copy-png', one), { type: 'separator' },
+      item('PNG…', 'png@1'), item('PNG at 2×…', 'png@2'), item('SVG…', 'svg'), item(one ? 'PDF…' : 'PDF, a page each…', 'pdf', !part), item('HTML in one file…', 'html', !part),
+    ]).popup({ window: mainWindow, x: Math.round(x), y: Math.round(y), callback: () => setTimeout(() => done({}), 200) });
+  }),
+  exportTo: async (d, { format, names }) => {
+    const kind = { png: 'PNG image', svg: 'SVG image', pdf: 'PDF document', html: 'HTML page' }[format]; if (!kind) throw new Error('Unknown format');
+    const from = designExportDir || app.getPath('downloads');
+    if (names.length === 1 || format === 'pdf') {
+      const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, { title: 'Export design', defaultPath: path.join(from, exportName(names[0]) + '.' + format), filters: [{ name: kind, extensions: [format] }] });
+      if (canceled || !filePath) return { canceled: true };
+      designExportDir = path.dirname(filePath);
+      return { paths: [filePath] };
+    }
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, { title: `Export ${names.length} designs to a folder`, buttonLabel: 'Export here', defaultPath: from, properties: ['openDirectory', 'createDirectory'] });
+    if (canceled || !filePaths[0]) return { canceled: true };
+    designExportDir = filePaths[0];
+    const had = new Set((await fsp.readdir(designExportDir)).map(f => f.toLowerCase()));   // nothing there is written over
+    return { folder: path.basename(designExportDir), paths: names.map(n => { let f = exportName(n) + '.' + format; for (let i = 2; had.has(f.toLowerCase()); i++) f = `${exportName(n)} ${i}.${format}`; had.add(f.toLowerCase()); return path.join(designExportDir, f); }) };
+  },
+  exportSave: async (d, { canvas, format, scale, paths, boards, rect, texts }) => {
+    const files = boards.map(b => ({ ...b, file: designs.boardFile(d, canvas, b.id) }));
+    if (format === 'pdf') await fsp.writeFile(paths[0], await pdfOfBoards(files));
+    else for (let i = 0; i < files.length; i++) await fsp.writeFile(paths[i], texts ? texts[i] : await pngOfBoard(files[i].file, files[i], { rect, scale }));
+    return {};
+  },
+  svg: async (d, { html, base, opts }) => {
+    const win = new BrowserWindow({ show: false, width: 800, height: 600, frame: false, skipTaskbar: true, webPreferences: { offscreen: true, nodeIntegration: true, contextIsolation: false, sandbox: false } });
+    try {
+      const wc = win.webContents;
+      wc.setAudioMuted(true);
+      wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+      await win.loadFile(path.join(__dirname, 'src', 'design', 'export.html'));
+      wc.on('will-navigate', (e) => e.preventDefault());
+      wc.debugger.attach('1.3');
+      await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 2, mobile: false });
+      const r = await Promise.race([wc.executeJavaScript(`make(${JSON.stringify({ html, base, opts })})`), new Promise((_, no) => setTimeout(() => no(new Error('That design took too long to turn into SVG.')), 60000))]);
+      if (r.error) { console.warn('[design] svg', r.stack); throw new Error(r.error); }
+      return r;
+    } finally { if (!win.isDestroyed()) win.destroy(); }
+  },
+  copyOut: async (d, { canvas, text, board, rect, scale }) => {
+    if (text) clipboard.writeText(text);
+    else clipboard.writeImage(nativeImage.createFromBuffer(await pngOfBoard(designs.boardFile(d, canvas, board.id), board, { rect, scale })));
+    return {};
+  },
 };
 ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
   try {
@@ -7230,6 +7279,7 @@ ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
     return { dir: r.dir, ...out };
   } catch (e) { console.warn('[design]', r.op, e); return { error: String((e && e.message) || e).split('\n')[0].replace(/^(Uncaught )?Error: /, '') }; }
 });
+let designExportDir = '';   // where the last one went
 const designTokenFiles = require('./src/design/tokens');
 const designStories = require('./src/design/stories');
 const dsTokens = new Map();   // project → { at, got }: reading a big repo takes seconds
@@ -7275,6 +7325,19 @@ async function storyToCanvas(d, { canvas, story, width, globals }) {
 // A picture of an artboard, for the agent that builds it: drawn in a window of its own that's never
 // shown, with scripts off as on the canvas. → the PNG's path, in the temp folder.
 async function pictureOfBoard(file, { w, h }, name) {
+  return boardWindow(file, { w, h }, async (wc, win, w) => {
+    let img = await Promise.race([wc.capturePage(), new Promise(res => setTimeout(res, 5000))]);
+    if (!img || img.isEmpty()) throw new Error('nothing was drawn');
+    if (img.getSize().width > w) img = img.resize({ width: w, quality: 'best' });
+    const dir = path.join(app.getPath('temp'), 'gamut-design');
+    await fsp.mkdir(dir, { recursive: true });
+    const out = path.join(dir, `${name}-${Date.now()}.png`);
+    await fsp.writeFile(out, img.toPNG());
+    return out;
+  });
+}
+// An artboard (or pages of them) in a window that's never shown, with scripts off. `work` gets it once it's drawn.
+async function boardWindow(file, { w, h }, work) {
   w = Math.min(4000, Math.max(16, Math.round(w))); h = Math.min(8000, Math.max(16, Math.round(h)));
   const win = new BrowserWindow({ show: false, width: w, height: h, useContentSize: true, frame: false, skipTaskbar: true, webPreferences: { offscreen: true, javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'design-picture' } });
   const wait = (ms) => new Promise(res => setTimeout(res, ms));
@@ -7285,18 +7348,39 @@ async function pictureOfBoard(file, { w, h }, name) {
     win.setContentSize(w, h);
     await Promise.race([win.loadFile(file), wait(8000)]);   // a slow image doesn't hold it up
     wc.on('will-navigate', (e) => e.preventDefault());
-    await wc.insertCSS('::-webkit-scrollbar { display: none }');   // as on the canvas
+    await wc.insertCSS('::-webkit-scrollbar { display: none } ' + require('./src/design/to-svg').STILL);   // as on the canvas, with nothing mid-fade
     await wait(350);
-    let img = await Promise.race([wc.capturePage(), wait(5000)]);
-    if (!img || img.isEmpty()) throw new Error('nothing was drawn');
-    if (img.getSize().width > w) img = img.resize({ width: w, quality: 'best' });
-    const dir = path.join(app.getPath('temp'), 'gamut-design');
-    await fsp.mkdir(dir, { recursive: true });
-    const out = path.join(dir, `${name}-${Date.now()}.png`);
-    await fsp.writeFile(out, img.toPNG());
-    return out;
+    return await work(wc, win, w, h);
   } finally { if (!win.isDestroyed()) win.destroy(); }
 }
+// Exactly w×h times `scale`, whatever this screen's own scale is. `rect`: just that part of it.
+const pngOfBoard = (file, size, { rect = null, scale = 1 } = {}) => boardWindow(file, size, async (wc, win, w, h) => {
+  const r = rect ? { x: Math.max(0, rect.x), y: Math.max(0, rect.y), width: Math.max(1, Math.min(w - Math.max(0, rect.x), rect.width)), height: Math.max(1, Math.min(h - Math.max(0, rect.y), rect.height)) } : { x: 0, y: 0, width: w, height: h };
+  scale = Math.min(scale, 16000 / Math.max(r.width, r.height));
+  wc.debugger.attach('1.3');
+  await wc.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: scale, mobile: false });
+  await new Promise(res => setTimeout(res, 150));
+  const { data } = await Promise.race([wc.debugger.sendCommand('Page.captureScreenshot', { format: 'png', clip: { ...r, scale: 1 } }), new Promise((_, no) => setTimeout(() => no(new Error('That took too long to draw.')), 20000))]);
+  return Buffer.from(data, 'base64');
+});
+// One PDF, a page for each artboard at its own size: text stays text.
+async function pdfOfBoards(files) {
+  const url = require('url').pathToFileURL, still = require('./src/design/to-svg').STILL, attr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const html = await Promise.all(files.map(f => fsp.readFile(f.file, 'utf8')));
+  const tmp = path.join(app.getPath('temp'), `gamut-design-${Date.now()}.html`);
+  await fsp.writeFile(tmp, `<!doctype html><meta charset="utf-8"><style>html, body { margin: 0; } iframe { display: block; border: 0; }
+${files.map((f, i) => `@page p${i} { size: ${f.w}px ${f.h}px; margin: 0; } .p${i} { page: p${i}; width: ${f.w}px; height: ${f.h}px; overflow: hidden; break-after: ${i < files.length - 1 ? 'page' : 'auto'}; }`).join('\n')}</style>
+${files.map((f, i) => `<div class="p${i}"><iframe sandbox="allow-same-origin" scrolling="no" width="${f.w}" height="${f.h}" srcdoc="${attr(html[i].replace(/^\s*(?:<!doctype[^>]*>)?/i, (m) => (m || '<!doctype html>') + `<base href="${attr(url(path.dirname(f.file) + path.sep).href)}"><style>::-webkit-scrollbar { display: none } ${still}</style>`))}"></iframe></div>`).join('')}`);
+  try {
+    return await boardWindow(tmp, { w: Math.max(...files.map(f => f.w)), h: 1000 }, async (wc) => {
+      wc.debugger.attach('1.3');
+      await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'screen' });   // as designed, not as a printer would have it
+      return wc.printToPDF({ printBackground: true, preferCSSPageSize: true, margins: { marginType: 'none' } });
+    });
+  } finally { fsp.unlink(tmp).catch(() => {}); }
+}
+// Windows won't have these in a file's name.
+const exportName = (s) => String(s).replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').replace(/[. ]+$/, '').trim().slice(0, 80) || 'Design';
 // The Browser's page as an artboard: laid out at the size asked for, out of sight, then put back.
 async function captureToCanvas(d, { canvas, w, h, at }) {
   const wc = browserView && browserView.webContents;
