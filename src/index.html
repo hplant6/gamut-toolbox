@@ -271,6 +271,7 @@
         <!-- Voice mode (src/voice/voice-mode.js): replaces the text input while it's on -->
         <div id="voice-panel" hidden>
           <div class="vp-label">STARTING</div>
+          <button id="vp-mic" type="button" hidden></button>
           <div class="vp-stage">
             <canvas class="vp-wave" aria-hidden="true"></canvas>
             <button class="vp-ring" type="button" aria-label="Send">
@@ -1690,6 +1691,10 @@
         <div class="ua-field">
           <label class="ua-flabel" for="voice-speed">Speed</label>
           <input id="voice-speed" type="range" min="80" max="140" step="5" value="105" class="ua-slider voice-slider"/>
+        </div>
+        <div class="ua-field">
+          <label class="ua-flabel" for="voice-mic">Microphone</label>
+          <select id="voice-mic" class="ua-select"></select>
         </div>
         <div class="ua-actions voice-actions">
           <button id="voice-test" class="ua-perform" type="button">Test voice</button>

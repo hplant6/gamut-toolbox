@@ -4271,12 +4271,12 @@ html, body {
 .vp-attach-link .vp-attach-x { position: static; flex: none; }
 #vp-volume-pop {
   display: none; position: absolute; bottom: calc(100% + 6px); left: 0;   /* opens up and to the right of the corner icon */
-  align-items: center; gap: 12px; width: min(260px, 100%); padding: 10px 14px; box-sizing: border-box;
+  align-items: center; gap: 12px; width: 240px; padding: 10px 14px; box-sizing: border-box;   /* not a %: that's of the icon it opens from */
   background: var(--spec-input-bg);                                    /* shade 7 — like the voice menu */
   border-radius: var(--radius-md); box-shadow: 0 8px 24px rgba(0,0,0,0.45); z-index: 200;
 }
 #vp-volume-pop.open { display: flex; }
-#vp-volume-pop .voice-slider { flex: 1 1 auto; margin: 0; }
+#vp-volume-pop .voice-slider { flex: 1 1 0; min-width: 0; margin: 0; }
 #vp-volume-pct {
   flex: none; width: 4ch; text-align: right;
   font-family: var(--font-title); font-stretch: 112.5%; font-size: 10px; font-weight: 600;
@@ -4310,6 +4310,16 @@ html, body {
 #voice-panel .vp-phrase { border-radius: 8px; }
 /* The state sits in the upper-left corner, over the volume icon's: the middle is the head's (or the ring's). */
 #voice-panel > .vp-label { position: absolute; top: 10px; left: 8px; max-width: calc(100% - 16px); z-index: 2; text-align: left; }
+/* The mic it's listening with, in the opposite corner; click to change it */
+#voice-panel > #vp-mic {
+  position: absolute; bottom: 10px; right: 8px; z-index: 2; width: auto; height: auto; min-width: 0; max-width: 55%;
+  padding: 2px 9px; border: none; border-radius: 999px; cursor: pointer;
+  background: color-mix(in srgb, var(--spec-input-bg) 80%, transparent); color: var(--spec-text-dim);
+  font: 10px/1.5 var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#voice-panel > #vp-mic[hidden] { display: none; }
+#voice-panel > #vp-mic:hover { color: var(--spec-text); }
+#voice-panel > #vp-mic.missing { color: var(--warning, #e0a030); }
 /* A file dragged over voice mode: the panel says it will take it */
 #ui-input-area.voice-on.drag-over #voice-panel { outline: 1.5px dashed color-mix(in srgb, var(--spec-graph-2, var(--spec-accent)) 70%, transparent); outline-offset: -6px; }
 /* Images dropped in, waiting to go with the next send */
@@ -4376,8 +4386,9 @@ html, body {
 .vp-phrase[contenteditable] { -webkit-user-select: text; user-select: text; cursor: text; outline: none; caret-color: var(--spec-text); }
 .vp-phrase { flex: none; max-width: 100%; overflow-wrap: anywhere; }
 .vp-phrase + .vp-phrase { color: var(--spec-text-dim); }
+.vp-draft { opacity: 0.75; }   /* still being said: it can change */
 .vp-phrase-new { animation: vp-pop 0.22s ease-out; }
-@keyframes vp-pop { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes vp-pop { from { opacity: 0; transform: translateY(-6px) scale(0.98); } }
 #btn-save-prompt:hover { color: var(--spec-text); background: var(--spec-structural); }
 #btn-save-prompt.saved { color: var(--spec-text); }
 

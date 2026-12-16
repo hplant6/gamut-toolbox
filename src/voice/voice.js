@@ -16,6 +16,7 @@ const { pathToFileURL } = require('url');
 const { VOICES, PEOPLE, DEFAULT_VOICE, voiceById } = require('./voices');
 const { createSpeechQueue } = require('./speech-queue');
 const { mouthFor, levelsOf } = require('./lip-sync');
+const { listMics, pickMic } = require('./mic');
 
 const LS_KEY = 'cathode-voice';
 const DEFAULTS = {
@@ -267,6 +268,11 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     if (enhanceSelect) { enhanceSelect(sel); sel.closest('.ct-select')?.classList.add('ua-ct'); }
     sel.addEventListener('change', () => { settings.voice = sel.value; saveSettings(settings); sample(); });
 
+    const micSel = $('voice-mic');
+    if (enhanceSelect) { enhanceSelect(micSel); micSel.closest('.ct-select')?.classList.add('ua-ct'); }
+    micSel.addEventListener('change', () => { const o = micSel.selectedOptions[0]; pickMic(o && o.value ? { id: o.value, name: o.dataset.name } : null); });
+    navigator.mediaDevices?.addEventListener('devicechange', () => { if (modal.classList.contains('open')) paintMics(); });
+
     const sum = $('voice-summaries');
     if (sum) {
       sum.value = settings.summaries;
@@ -309,6 +315,18 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     say(`Hi, I'm ${v.robot ? `the ${v.name.toLowerCase()} robot` : v.name}. mono: fixed the failing chat test, and all 412 pass.`, { voice: v.id, force: true, key: 'sample' });
   }
 
+  // The microphones here now, the system's default first; a picked one that's unplugged stays listed.
+  async function paintMics() {
+    const el = $('voice-mic');
+    try {
+      const { mics, system, picked, use, missing } = await listMics();
+      const opt = (value, text, name = '') => { const o = document.createElement('option'); o.value = value; o.textContent = text; o.dataset.name = name; return o; };
+      el.replaceChildren(opt('', system ? `System default: ${system}` : 'System default'), ...mics.map(m => opt(m.id, m.name, m.name)),
+        ...(missing ? [opt(picked.id, `${picked.name} (not connected)`, picked.name)] : []));
+      el.value = missing ? picked.id : use.id;
+    } catch (_) {}
+  }
+
   function openSettings() {
     if (!modalCtl) return;
     settings = loadSettings();
@@ -323,6 +341,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     ipcRenderer.invoke(IPC.VOICE_HEAD).then(m => { $('voice-head-field').hidden = !m; }).catch(() => {});   // only with the model here
     setStatus('');
     refreshEngine();
+    paintMics();
     modalCtl.open();
   }
 

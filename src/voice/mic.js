@@ -35,35 +35,140 @@ const dbfs = (block) => {
   return 10 * Math.log10(sum / block.length + 1e-12);
 };
 
-function createMic({ onLevel = () => {} } = {}) {
+// ── Which microphone ───────────────────────────────────────────────
+// The one picked in Settings → Voice, kept on this computer, or whatever the system's default is.
+// It's kept by name too: an id can change when a mic is plugged in again. A picked mic that isn't
+// there falls back to the default until it's back.
+const MIC_KEY = 'cathode-mic';
+const open_ = new Set();   // mics open now: each moves along when the pick or the devices change
+
+const micName = (label) => String(label || '').replace(/^(Default|Communications) - /, '').replace(/ \([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '')
+  .replace(/\((\d+- )/, '(').replace(/\s+\)/g, ')').trim();
+function pickedMic() { try { return JSON.parse(localStorage.getItem(MIC_KEY)) || null; } catch (_) { return null; } }
+function pickMic(mic) {   // { id, name }, or null for the system's default
+  try { mic ? localStorage.setItem(MIC_KEY, JSON.stringify({ id: mic.id, name: mic.name })) : localStorage.removeItem(MIC_KEY); } catch (_) {}
+  open_.forEach(fn => fn());
+}
+// → { mics: [{ id, name }], system: the default's name, use: the one to open ({ id: '' } = the default), missing: the pick isn't here }
+async function listMics() {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  const mics = all.filter(d => d.deviceId !== 'default' && d.deviceId !== 'communications').map(d => ({ id: d.deviceId, name: micName(d.label) || 'Microphone' }));
+  const def = all.find(d => d.deviceId === 'default');
+  const system = def ? micName(def.label) : mics.length ? mics[0].name : '';
+  const want = pickedMic();
+  const found = want && (mics.find(m => m.id === want.id) || mics.find(m => m.name === want.name));
+  return { mics, system, picked: want, use: found || { id: '', name: system }, missing: !!want && !found };
+}
+
+let changeTimer = 0;
+function watchDevices() {
+  if (watchDevices.on) return;
+  watchDevices.on = true;
+  navigator.mediaDevices.addEventListener('devicechange', () => {   // comes in bursts
+    clearTimeout(changeTimer);
+    changeTimer = setTimeout(() => open_.forEach(fn => fn()), 400);
+  });
+}
+
+const stopStream = (s) => { try { s && s.getTracks().forEach(t => t.stop()); } catch (_) {} };
+
+// onDevice({ name, missing }): the mic in use, on opening and whenever it changes (name '' = none).
+function createMic({ onLevel = () => {}, onDevice = () => {} } = {}) {
   let ctx = null, stream = null, node = null, source = null, analyser = null;
   let listening = null;   // the current listen: { blocks, ... }
   let muted = false;
+  let piece = 0;          // counts the phrases, so a look at one (peek) can be told from the next
+  let gen = 0;            // bumps on close(): an opening still on its way then lets go of its mic
+  let opening = null, using = '';
 
-  async function open() {
-    if (ctx) return;
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
-    ctx = new AudioContext({ sampleRate: RATE });
-    await ctx.audioWorklet.addModule(new URL('./voice/mic-worklet.js', document.baseURI).href);
+  async function capture() {
+    const { use, missing } = await listMics();
+    const audio = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    const get = (more) => navigator.mediaDevices.getUserMedia({ audio: { ...audio, ...more } });
+    if (!use.id) return { s: await get(), key: 'default ' + use.name, name: use.name, missing };
+    try { return { s: await get({ deviceId: { exact: use.id } }), key: use.id, name: use.name, missing }; }
+    catch (e) {   // gone or taken since it was listed
+      const { system } = await listMics();
+      return { s: await get(), key: 'default ' + system, name: system, missing: true };
+    }
+  }
+  function attach(got) {
+    const old = stream, was = source;
+    stream = got.s; using = got.key;
     source = ctx.createMediaStreamSource(stream);
-    node = new AudioWorkletNode(ctx, 'gamut-mic-tap');
-    node.port.onmessage = (e) => onBlock(e.data);
     source.connect(node);   // not connected onward: nothing is played back
-    analyser = ctx.createAnalyser();   // the 3D visualizer's ears (src/voice/viz3d.js)
-    analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.6;
     source.connect(analyser);
+    try { was && was.disconnect(); } catch (_) {}
+    stopStream(old);
+    stream.getTracks().forEach(t => { t.onended = () => { if (stream === got.s) { using = ''; follow(); } }; });
+    if (listening) { listening.room = null; listening.cal = []; listening.elapsed = 0; }   // another mic, another room level
+    onDevice({ name: got.name || micName(stream.getAudioTracks()[0]?.label), missing: got.missing });
+  }
+
+  // One at a time, however often it's asked for; closed meanwhile, it rejects and leaves nothing open.
+  function open() {
+    if (ctx) return Promise.resolve();
+    if (opening) return opening;
+    const mine = gen;
+    const p = (async () => {
+      const got = await capture();
+      let c = null;
+      try {
+        if (mine !== gen) throw new Error('closed');
+        c = new AudioContext({ sampleRate: RATE });
+        await c.audioWorklet.addModule(new URL('./voice/mic-worklet.js', document.baseURI).href);
+        if (mine !== gen) throw new Error('closed');
+      } catch (e) { stopStream(got.s); try { c && c.close(); } catch (_) {} throw e; }
+      ctx = c;
+      node = new AudioWorkletNode(ctx, 'gamut-mic-tap');
+      node.port.onmessage = (e) => onBlock(e.data);
+      analyser = ctx.createAnalyser();   // the 3D visualizer's ears (src/voice/viz3d.js)
+      analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.6;
+      attach(got);
+      watchDevices();
+      open_.add(follow);
+      follow();   // picked another while this one opened
+    })().finally(() => { if (opening === p) opening = null; });
+    return (opening = p);
+  }
+
+  // The pick or the devices changed: move to the right mic, if it isn't this one already.
+  let following = false, again = false;
+  async function follow() {
+    if (!ctx) return;
+    if (following) { again = true; return; }
+    following = true;
+    const mine = gen;
+    try {
+      do {
+        again = false;
+        const { use, missing } = await listMics();
+        if (mine !== gen) break;
+        if ((use.id || 'default ' + use.name) === using) { onDevice({ name: use.name, missing }); continue; }
+        const got = await capture();
+        if (mine !== gen) { stopStream(got.s); break; }
+        attach(got);
+      } while (again);
+    } catch (e) {
+      if (mine === gen) { using = ''; onDevice({ name: '', missing: true }); }   // none to open: tried again when one's plugged in
+    } finally {
+      following = false;
+      if (mine !== gen && ctx) follow();
+    }
   }
 
   function close() {
+    gen++;
+    opening = null;
+    open_.delete(follow);
     cancel();
     try { source && source.disconnect(); } catch (_) {}
     try { node && node.disconnect(); } catch (_) {}
     try { analyser && analyser.disconnect(); } catch (_) {}
-    try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    stopStream(stream);
     try { ctx && ctx.close(); } catch (_) {}
     ctx = stream = node = source = analyser = null;
+    using = '';
     onLevel(0);
   }
 
@@ -121,7 +226,7 @@ function createMic({ onLevel = () => {} } = {}) {
       // A pause (or a long stretch): hand this piece over and start the next. The cut is in
       // the quiet, and the next piece starts from here — the listen itself goes on.
       const seg = samples(L);
-      L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
+      L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0; piece++;
       try { L.onSegment && L.onSegment(seg); } catch (_) {}
     }
   }
@@ -145,9 +250,12 @@ function createMic({ onLevel = () => {} } = {}) {
   // Record one utterance. Resolves a Float32Array of 16 kHz samples, or null when nothing
   // was said (or the listen was cancelled). onStart fires when speech is first detected.
   async function listen({ onStart, manual = false, onSegment } = {}) {
-    await open();
-    if (ctx.state === 'suspended') await ctx.resume();
+    const mine = gen;
+    try { await open(); if (mine === gen && ctx.state === 'suspended') await ctx.resume(); }
+    catch (e) { if (mine === gen) throw e; }
+    if (mine !== gen) return null;   // closed meanwhile
     cancel();
+    piece++;
     return new Promise((resolve) => {
       listening = { blocks: [], cal: [], room: null, elapsed: 0, spoken: 0, silence: 0, speaking: false, onStart, manual, onSegment, resolve };
     });
@@ -164,12 +272,14 @@ function createMic({ onLevel = () => {} } = {}) {
   function clear() {
     const L = listening;
     if (!L) return;
-    L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0;
+    L.blocks = []; L.speaking = false; L.silence = 0; L.spoken = 0; piece++;
   }
+  // What's been said of the phrase in progress, while it's still being said (null: nothing is).
+  function peek() { const L = listening; return L && L.speaking && !muted ? { piece, samples: samples(L) } : null; }
   function cancel() { finish(null); }
   function setMuted(v) { muted = !!v; if (muted) onLevel(0); }
 
-  return { analyser: () => (analyser ? { node: analyser, sampleRate: RATE } : null), open, close, listen, finishNow, cancel, clear, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
+  return { analyser: () => (analyser ? { node: analyser, sampleRate: RATE } : null), open, close, listen, finishNow, cancel, clear, peek, piece: () => piece, setMuted, isMuted: () => muted, isListening: () => !!listening, heardSpeech: () => !!(listening && listening.speaking) };
 }
 
-module.exports = { createMic, RATE };
+module.exports = { createMic, RATE, listMics, pickMic };

@@ -119,7 +119,17 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   sfx.preload();
   const stopAgent = () => { sfx.play('stopped'); interrupt(); };
 
-  const mic = createMic({ onLevel: (l) => { micLevel = l; } });
+  const micNameBtn = document.getElementById('vp-mic');
+  const mic = createMic({
+    onLevel: (l) => { micLevel = l; },
+    onDevice: ({ name, missing }) => {   // which mic it's hearing you with; a click goes to the picker
+      micNameBtn.textContent = name || 'No microphone';
+      micNameBtn.classList.toggle('missing', missing);
+      micNameBtn.title = !name ? 'No microphone found. Plug one in, or pick one in Voice settings' : missing ? `The microphone you picked isn’t connected, so this is the system’s default: ${name}` : `Listening with ${name}. Click to change it`;
+      micNameBtn.hidden = !on;
+    },
+  });
+  micNameBtn.addEventListener('click', () => voice.openSettings());
   const wave = createWave(panel.querySelector('.vp-wave'), () => {
     if (phase === 'listening' || phase === 'asking') return { source: 'mic', level: micLevel };
     if (phase === 'speaking') return { source: 'claude', level: voice.speakingLevel() };
@@ -218,6 +228,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       return `Cued for ${item.category === 'work' ? 'work' : 'later'}: ${item.title}.`;
     },
     onPhase: (p) => paint(p),
+    onDraft: (text, becomes) => { if (text) quietSince = performance.now(); showDraft(text, becomes); },
   });
   convoReady = true;
 
@@ -238,14 +249,32 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function showHeard(text, list) {
     list_editable = !!list && phase === 'listening' && manual();
     const next = list ? [...list] : (text ? [text] : []);
+    const was = draftBecomes;
+    draftBecomes = false;
     const grew = next.length === shown.length + 1 && shown.every((t, i) => t === next[i]);
-    if (grew) heardEl.prepend(makePhrase(next[next.length - 1], 'vp-phrase vp-phrase-new'));
+    if (grew) heardEl.prepend(makePhrase(next[next.length - 1], was ? 'vp-phrase' : 'vp-phrase vp-phrase-new'));   // was on screen already, as a draft
     else heardEl.replaceChildren(...next.slice().reverse().map((t) => makePhrase(t, 'vp-phrase')));
     shown = next;
     paintHeardScroll();
   }
+  // The phrase you're in the middle of, on top: not editable, and redrawn as more is heard.
+  let draftBecomes = false;
+  function showDraft(text, becomes = false) {
+    const el = heardEl.querySelector('.vp-draft');
+    draftBecomes = !!el && becomes;
+    if (!text) { el?.remove(); paintHeardScroll(); return; }
+    if (el) el.textContent = text + '\u00a0…';
+    else {
+      const d = document.createElement('div');
+      d.className = 'vp-phrase vp-draft vp-phrase-new';
+      d.textContent = text + '\u00a0…';
+      heardEl.prepend(d);
+      heardEl.scrollTop = 0;
+    }
+    paintHeardScroll();
+  }
   // On screen newest is on top; the conversation keeps them oldest first.
-  const phraseEls = () => [...heardEl.querySelectorAll('.vp-phrase')].reverse();
+  const phraseEls = () => [...heardEl.querySelectorAll('.vp-phrase:not(.vp-draft)')].reverse();
   function syncEdits() {
     const list = phraseEls().map((el) => el.textContent);
     if (convo.editPieces(list)) shown = list;
@@ -430,11 +459,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     document.addEventListener('click', (e) => { if (!volWrap.contains(e.target)) closeVolume(); });
   }
 
+  let entry = 0;   // which time it's on: one closed while it was starting doesn't carry on
   async function enter() {
     if (on) return;
     const s = getSession();
     if (!s || s.type !== 'acp') { showToastSafe('Voice mode works with chat sessions — open a chat first.'); return; }
     on = true;
+    const mine = ++entry;
     sessionId = s.id;
     voice.setVoiceModeSession(sessionId);
     area.classList.add('voice-on');
@@ -460,15 +491,16 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       if (!(await voice.ensureModel('kokoro'))) throw new Error('the voice isn’t available');
       if (!(await voice.ensureModel('moonshine'))) throw new Error('speech recognition isn’t available');
       voice.warm(true);
+      if (!on || mine !== entry) { offDl(); return; }
       await mic.open();
     } catch (e) {
       offDl();
-      if (!on) return;
+      if (!on || mine !== entry) return;
       paint({ phase: 'failed', error: String((e && e.message) || e) });
       return;
     }
     offDl();
-    if (!on) return;
+    if (!on || mine !== entry) return;
     convo.start();
   }
 
@@ -479,6 +511,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });
     convo.stop();
     mic.close();
+    micNameBtn.hidden = true;
     wave.stop();
     stopViz();
     stopHead();

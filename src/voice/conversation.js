@@ -43,6 +43,7 @@ function createConversation(deps) {
     intercept = () => null,    // (text) → what to say back if it was handled here (not sent), else null
     hasAttachments = () => false,   // () → boolean: images dropped in, waiting to go with the next send
     onPhase = () => {},  // ({ phase, heard, error, live })
+    onDraft = () => {},  // (text): the phrase being said, as it's heard so far; '' = none, or it's finished
   } = deps;
 
   let phase = 'off';
@@ -63,14 +64,50 @@ function createConversation(deps) {
   const joinPieces = () => pieces.map((t) => String(t).trim()).filter(Boolean).join(' ');
   const set = (p, extra = {}) => { phase = p; onPhase({ phase, heard, ...extra }); };
 
+  // While you talk, the phrase so far is transcribed again and again, so you see what it's
+  // catching. Only for show: what's sent is transcribed once the phrase is complete. One at a
+  // time, with rests twice as long as it takes, so a slow computer isn't kept from the real ones.
+  let drafting = 0, finishing = 0;   // the listen being drafted; complete phrases still being transcribed
+  let draft = '';                    // the last one shown of this phrase: used if the recogniser then gets nothing from all of it
+  const takeDraft = () => { const d = draft; draft = ''; return d; };
+  const DRAFT_MS = 350, DRAFT_MIN = 16000 * 0.5;
+  async function draftLoop(myRun) {
+    if (!mic.peek) return;
+    const mine = ++drafting;
+    draft = '';
+    let wait = DRAFT_MS, seen = '';
+    for (;;) {
+      await new Promise(r => setTimeout(r, wait));
+      if (mine !== drafting || myRun !== run) return;
+      const p = finishing ? null : mic.peek();
+      if (!p || p.samples.length < DRAFT_MIN) continue;
+      const key = p.piece + ':' + p.samples.length;
+      if (key === seen) continue;
+      seen = key;
+      const g = clearGen, t0 = Date.now();
+      let t = '';
+      try { t = String(await transcribe(p.samples) || '').trim(); } catch (_) {}
+      wait = Math.max(DRAFT_MS, 2 * (Date.now() - t0));
+      if (mine !== drafting || myRun !== run) return;
+      if (g !== clearGen || p.piece !== mic.piece()) continue;   // finished or cleared meanwhile
+      t = t.replace(/[\s.,!?…]+$/, '');   // it ends every one like a sentence; this isn't one yet
+      if (t && !/(\b\S.{0,40}?)(?:\s+\1\b){2,}/i.test(t)) { draft = t; onDraft(t); }   // a word cut short can set it stuttering: wait for the next
+    }
+  }
+  const endDrafts = () => { drafting++; };
+
   async function listenOnce(myRun) {
+    draftLoop(myRun);
     const samples = await mic.listen({ onStart: () => { if (myRun === run) onPhase({ phase, heard, speaking: true }); } });
-    if (myRun !== run || !samples) return null;
+    if (myRun === run) endDrafts();
+    if (myRun !== run || !samples) { if (myRun === run) onDraft(''); return null; }
     const prev = phase;
+    const was = takeDraft();
     if (prev === 'listening' || prev === 'asking') set('transcribing');
     let text = '';
-    try { text = String(await transcribe(samples) || '').trim(); } catch (e) { if (myRun === run) set('failed', { error: String(e.message || e) }); return null; }
+    try { text = String(await transcribe(samples) || '').trim() || was; } catch (e) { if (myRun === run) { onDraft(''); set('failed', { error: String(e.message || e) }); } return null; }
     if (myRun !== run) return null;
+    onDraft('');
     if (phase === 'transcribing') set(prev);
     return text;
   }
@@ -82,7 +119,8 @@ function createConversation(deps) {
     let failed = '', lost = null;
     let chain = Promise.resolve();
     const addSeg = (seg) => {
-      const g = clearGen;
+      const g = clearGen, was = takeDraft();
+      finishing++;
       chain = chain.then(async () => {
         // The recogniser sometimes hears no words in a short or clipped recording: one a tap got
         // nothing from goes in front of the next, so its words aren't lost.
@@ -92,15 +130,19 @@ function createConversation(deps) {
         let t = '';
         try { t = String(await transcribe(clip) || '').trim(); failed = ''; } catch (e) { failed = String((e && e.message) || e); }
         if (myRun !== run || g !== clearGen) return;
+        t = t || was;   // it hears nothing in some recordings it had just read: what you saw is what's sent
+        onDraft('', !!t);   // the finished phrase takes its place
         if (!t) { lost = clip; return; }
         lost = null;
         pieces.push(t);
         heard = joinPieces();
         onPhase({ phase, heard, pieces: [...pieces], live: true });
-      });
+      }).finally(() => { finishing--; });
     };
+    draftLoop(myRun);
     const r = await mic.listen({ manual: true, onSegment: addSeg, onStart: () => { if (myRun === run) onPhase({ phase, heard, speaking: true }); } });
-    if (myRun !== run || !r) return null;
+    if (myRun === run) endDrafts();
+    if (myRun !== run || !r) { if (myRun === run) onDraft(''); return null; }
     set('transcribing');
     if (r.tail) addSeg(r.tail);
     await chain;
@@ -110,6 +152,7 @@ function createConversation(deps) {
       miss = failed ? `Couldn’t transcribe that: ${failed}` : lost ? 'Didn’t catch that · say a bit more' : 'Nothing heard yet · is the right mic on?';
       if (lost && lost.length <= UNCLEAR_MAX) unclear = lost;
     }
+    onDraft('');
     pieces = []; heard = '';
     if (phase === 'transcribing') set('listening', { heard: '', live: true });
     return text;
@@ -195,6 +238,7 @@ function createConversation(deps) {
       mic.cancel();
       skipSpeech();
       pendingAsk = null; heard = held = '';
+      onDraft('');
       set('off');
     },
     // Say that again: re-read the last reply, then listen as before. Only between turns
@@ -250,8 +294,10 @@ function createConversation(deps) {
     // Throw away what's been heard and not sent yet (and anything held while the agent works).
     clear() {
       clearGen++;
+      draft = '';
       pieces = []; heard = ''; held = ''; unclear = null;
       if (mic.clear) mic.clear();
+      onDraft('');
       onPhase({ phase, heard: '', held: '', live: true });
     },
     // Tap to send: the phrases as you've edited them on screen (oldest first; an emptied
