@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.33.0] - 2026-12-16
+
 ### Added
 - **A design canvas.** The design button beside + opens an endless canvas of mockups in a tab of its own, next to your projects. Describe a screen, pick a size and how many versions you want, and Claude draws them side by side; select one and say what to change. Click anything on an artboard to edit it by hand: type over text, change sizes, colors and spacing in the properties panel, drag to reorder or resize with snapping, and find things in the layers list. Ask for a change with something selected and only that changes. Bring in the page that's open in the Browser to redesign it, and drop or paste SVGs and images where you want them. **Build this** hands a design to the chat to become the project's real code. Everything is real HTML and CSS, saved in the project's `designs/` folder. Colors, sizes and fonts can be set from your project's own design tokens, and with its Storybook running the Components panel puts your real components on an artboard, in any variant or theme. **Export** saves a design as PNG, SVG, PDF or a single HTML file, and **Copy for Figma** lets you paste it there as layers.
 - **Four robot voices**: Friendly, Evil, Chorus and Android. Pick one for a project from the voice menu in voice mode, or as the default in Settings → Voice. They're made from the voice Gamut already has, so there's nothing more to download.
