@@ -28,7 +28,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const load = () => { try { return JSON.parse(localStorage.getItem(LS) || '{}') || {}; } catch (_) { return {}; } };
 
 // Each canvas is a tab in the app bar (src/project-tabs.js), which says which one to open().
-// deps: getSession() → the chat on screen, send(text, display) → to it, toast(text), isShown() → the panel is up,
+// deps: getSession() → the chat on screen, send(text, display, images) → to it, toast(text), isShown() → the panel is up,
 //       picker() → Gamut's colour picker, onTitle(canvas, title), onPending() → what a canvas is waiting for has changed
 function init({ getSession, send, toast, isShown, picker = () => null, onTitle = () => {}, onPending = () => {} }) {
   const $ = (id) => document.getElementById(id);
@@ -42,6 +42,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   let ghosts = new Map();        // id → { id, x, y, w, h, el, sid }: asked for, not written yet
   const sel = new Set();
   let node = null;               // { board, path, tag, cls }: the element picked inside an artboard (src/design/node.js)
+  let building = false;          // the prompt bar is asking what to build, not what to change
   let typing = null;             // { b, el, before, end() }: text being typed over
   let dirty = null;              // { b, el }: shown changed, not saved yet
   let cam = { x: 60, y: 60, k: 0.4 };
@@ -139,8 +140,13 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
     $('ds-sel-name').textContent = el ? `${N.labelOf(el)} in ${one.name}` : one ? `${one.name} · ${one.w} × ${one.h}` : `${sel.size} artboards`;
     // The prompt bar makes new artboards, or changes the selected ones.
     panel.classList.toggle('changing', !!sel.size);
-    ask.placeholder = el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
-    sendBtn.textContent = sel.size ? 'Change' : 'Design';
+    if (!sel.size) building = false;
+    const buildBtn = $('ds-build');
+    buildBtn.classList.toggle('active', building); buildBtn.setAttribute('aria-pressed', building);
+    panel.classList.toggle('building', building);
+    const what = el ? `“${N.labelOf(el)}”` : one ? `“${one.name}”` : `these ${sel.size} artboards`;
+    ask.placeholder = building ? `Build ${what} in the project: where does it go, anything to know? (optional)` : el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
+    sendBtn.textContent = building ? 'Build' : sel.size ? 'Change' : 'Design';
     hover(null);
     paintNode();
     paintDocks();
@@ -306,10 +312,23 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   let asking = false;
   async function submit() {
     const text = ask.value.trim();
-    if (!text || asking || !dir) return;
+    if ((!text && !building) || asking || !dir) return;
     const s = getSession();
     if (!s || s.type !== 'acp') { toast('Open a chat first: Claude draws the designs from there.'); return; }
     asking = true;
+    if (building) {
+      const el = nodeEl(), part = el ? N.describe(el) : null, boardsToBuild = [...sel].map(id => boards.get(id)).sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, name, w, h }) => ({ id, name, w, h }));
+      sendBtn.disabled = true; sendBtn.textContent = 'Sending…';
+      try {
+        await settled();   // what you just changed is in the file first
+        const r = await call('build', { ask: text, boards: boardsToBuild, part });
+        if (!r) return;
+        if (getSession() !== s) { toast('You switched chats, so nothing was sent.'); return; }
+        building = false; ask.value = ''; growAsk();
+        send(r.text, { body: r.body, detail: r.detail, label: 'Design to build' }, r.images);
+      } finally { asking = false; paintSelection(); paintEmpty(); }
+      return;
+    }
     try {
       const name = text.split(/\s+/).slice(0, 5).join(' ');
       const here = dir + '|' + canvas;
@@ -341,8 +360,9 @@ function init({ getSession, send, toast, isShown, picker = () => null, onTitle =
   ask.addEventListener('input', growAsk);
   ask.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
-    else if (e.key === 'Escape') { e.preventDefault(); view.focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); if (building) { building = false; paintSelection(); } view.focus(); }
   });
+  $('ds-build').addEventListener('click', () => { building = !building; paintSelection(); if (building) ask.focus(); });
   sendBtn.addEventListener('click', submit);
   function paintChoices() {
     panel.querySelectorAll('[data-ds-size]').forEach(b => { b.classList.toggle('active', b.dataset.dsSize === size); b.setAttribute('aria-pressed', b.dataset.dsSize === size); });

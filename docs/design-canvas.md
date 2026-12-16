@@ -42,7 +42,14 @@ Click picks, double-click types, Esc goes up a level, Enter goes in. Dragging a 
 it in its parent; Ctrl as you drop takes it out of the layout. Alt turns snapping off. Arrows nudge or
 reorder. Ctrl+Z, Ctrl+Shift+Z, Ctrl+D, Del.
 
+## Build this
+
+Select artboards (or one element) and **Build this** sends them to the chat: the files, a picture of
+each (`pictureOfBoard` in `main.js`, in the temp folder) and how to turn a drawing into this project's
+code. An artboard brought in from the Browser remembers its page (`<meta name="gamut-source">`), so the
+agent changes that page instead of adding one.
+
 ## Next
 
 3. The project's tokens in the pickers; Storybook components.
-4. "Build this" into the chat, PNG/PDF export, copying to Figma.
+4. PNG/PDF export, copying to Figma.

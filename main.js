@@ -7185,9 +7185,18 @@ const DESIGN_OPS = {
       targets.push({ id, w: t.w, h: t.h });
       await designs.moveBoards(d, r.canvas, { [id]: { x: t.x, y: t.y } });
     }
-    return { targets, ...designs.composePrompt({ dir, ask: r.ask, targets, edit: r.edit || [], part: r.part || null }) };
+    return { targets, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit: r.edit || [], part: r.part || null }) };
   },
   capture: async (d, r) => captureToCanvas(d, r),
+  build: async (d, r) => {
+    const boards = [];
+    for (const b of (r.boards || []).slice(0, 12)) {
+      const file = designs.boardFile(d, r.canvas, b.id);
+      const html = await fsp.readFile(file, 'utf8');
+      boards.push({ name: String(b.name), file, w: Math.round(b.w), h: Math.round(b.h), source: designs.sourceOf(html), image: await pictureOfBoard(file, b, `${r.canvas}-${b.id}`).catch((e) => { console.warn('[design] picture', e.message); return ''; }) });
+    }
+    return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ ask: String(r.ask || ''), boards, part: r.part || null, agentPath }) };
+  },
 };
 ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
   try {
@@ -7199,6 +7208,30 @@ ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
     return { dir: r.dir, ...out };
   } catch (e) { console.warn('[design]', r.op, e); return { error: String((e && e.message) || e) }; }
 });
+// A picture of an artboard, for the agent that builds it: drawn in a window of its own that's never
+// shown, with scripts off as on the canvas. → the PNG's path, in the temp folder.
+async function pictureOfBoard(file, { w, h }, name) {
+  w = Math.min(4000, Math.max(16, Math.round(w))); h = Math.min(8000, Math.max(16, Math.round(h)));
+  const win = new BrowserWindow({ show: false, width: w, height: h, useContentSize: true, frame: false, skipTaskbar: true, webPreferences: { offscreen: true, javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false, partition: 'design-picture' } });
+  const wait = (ms) => new Promise(res => setTimeout(res, ms));
+  try {
+    const wc = win.webContents;
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.setAudioMuted(true);
+    win.setContentSize(w, h);
+    await Promise.race([win.loadFile(file), wait(8000)]);   // a slow image doesn't hold it up
+    wc.on('will-navigate', (e) => e.preventDefault());
+    await wait(350);
+    let img = await Promise.race([wc.capturePage(), wait(5000)]);
+    if (!img || img.isEmpty()) throw new Error('nothing was drawn');
+    if (img.getSize().width > w) img = img.resize({ width: w, quality: 'best' });
+    const dir = path.join(app.getPath('temp'), 'gamut-design');
+    await fsp.mkdir(dir, { recursive: true });
+    const out = path.join(dir, `${name}-${Date.now()}.png`);
+    await fsp.writeFile(out, img.toPNG());
+    return out;
+  } finally { if (!win.isDestroyed()) win.destroy(); }
+}
 // The Browser's page as an artboard: laid out at the size asked for, out of sight, then put back.
 async function captureToCanvas(d, { canvas, w, h, at }) {
   const wc = browserView && browserView.webContents;

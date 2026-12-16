@@ -53,6 +53,13 @@ function metaOf(html, id) {
   return { name: (title && unescape(title).trim()) || id.replace(/[-_]+/g, ' '), w: n('width') || DEFAULT.w, h: n('height') || DEFAULT.h };
 }
 
+// The page a captured artboard came from, or ''.
+function sourceOf(html) {
+  const tag = (html.slice(0, 20000).match(/<meta\b[^>]*\bname\s*=\s*["']?gamut-source\b[^>]*>/i) || [])[0] || '';
+  const url = unescape((tag.match(/\bcontent\s*=\s*"([^"]*)"/i) || [])[1] || '');
+  return /^(https?|file):\/\/[^\s`"<>]+$/i.test(url) ? url : '';
+}
+
 async function readLayout(dir) {
   try {
     const raw = JSON.parse(await fsp.readFile(path.join(dir, 'canvas.json'), 'utf8'));
@@ -230,8 +237,8 @@ function agentLines(projectDir, shellPath = (p) => p) {
 
 // The message behind the canvas's prompt bar. `targets`: new artboards to make ({ id, w, h });
 // `edit`: artboards to change ({ id, name }); `part`: only this element of it ({ label, selector, html }).
-function composePrompt({ dir, ask, targets = [], edit = [], part = null }) {
-  const list = (a) => a.map(t => `- \`${path.join(dir, t.id + '.html')}\`${t.w ? ` (${t.w}×${t.h})` : ` ("${t.name}")`}`).join('\n');
+function composePrompt({ dir, ask, targets = [], edit = [], part = null, agentPath = (p) => p }) {
+  const list = (a) => a.map(t => `- \`${agentPath(path.join(dir, t.id + '.html'))}\`${t.w ? ` (${t.w}×${t.h})` : ` ("${t.name}")`}`).join('\n');
   const lines = [];
   if (edit.length && part) {
     lines.push(`Change only one element of this artboard on the Gamut design canvas: "${part.label}".`, list(edit),
@@ -247,7 +254,32 @@ function composePrompt({ dir, ask, targets = [], edit = [], part = null }) {
   return { text: `${ask.trim()}\n\n${lines.join('\n')}`, body: ask.trim(), detail: lines.join('\n') };
 }
 
+// The message behind Build this: a mockup into the project's real code.
+// boards: [{ name, file, w, h, image, source }]; `part`: just this element of the one board.
+function composeBuild({ ask, boards, part = null, agentPath = (p) => p }) {
+  const one = boards.length === 1, src = [...new Set(boards.map(b => b.source).filter(Boolean))];
+  const it = part ? `"${part.label}"` : one ? 'this design' : 'these designs';
+  const lines = [
+    `Build ${it} from the Gamut design canvas in this project's real code.`,
+    ...boards.map(b => `- "${b.name}", ${b.w}×${b.h}: \`${agentPath(b.file)}\`${b.image ? `, and how it looks: \`${agentPath(b.image)}\`` : ''}`),
+  ];
+  if (part) lines.push('', `Only the element matching \`${part.selector}\` (inside \`<body>\`), which starts:`, '', '```html', part.html.replace(/`{3,}/g, ''), '```', '', 'The rest of the artboard is there to show where it sits.');
+  else if (!one) lines.push('', 'They belong to one piece of work: screens, states or sizes of the same thing. Work out how they fit together from what they show. If they turn out to be rival versions of one screen, ask which to build.');
+  if (src.length) lines.push('', `${one ? 'It' : 'Some of it'} began as a copy of ${src.map(u => `\`${u}\``).join(', ')}. Find the code behind that page and change it, rather than making a new page beside it. Parts of the copy that nobody redesigned should stay as they are in the code.`);
+  lines.push('',
+    '- Look at the picture and the HTML first, then at how this project builds its UI. Use its framework, components, tokens, icons and file layout. Where the design has a value the project has a token for, use the token.',
+    '- The HTML is a drawing, not code to paste in: fixed sizes and one-off inline styles show the intent. Make it work at other widths, and keep to the design at this one.',
+    '- Elements with `data-gamut-item` were dropped in by hand (icons, images): give them a proper place in the layout, and keep their files the way the project keeps its own.',
+    '- Give it the behavior it implies (links, hover and focus, menus, form checks) with the project\'s real data where it exists. Don\'t invent features or data: say what\'s missing.',
+    '- If it isn\'t clear where this belongs in the project, ask before building.',
+    '- Leave the `designs/` folder alone.',
+    '- When it runs, look at it at the design\'s size if you can, compare it with the picture, and fix what\'s off. Then say briefly what you built, where, and anything that differs from the design.');
+  const body = ask.trim() || `Build ${it}.`;
+  return { text: `${body}\n\n${lines.join('\n')}`, body, detail: lines.join('\n') };
+}
+
 module.exports = {
+  composeBuild, sourceOf,
   SIZES, GAP, ROW_GAP, ID_RE, slug, rootOf, dirOf, boardFile, metaOf, listCanvases, createCanvas, renameCanvas, readCanvas,
   moveBoards, saveBoard, addBoard, freeBoardId, writeAssets, fingerprint, agentLines, composePrompt,
 };

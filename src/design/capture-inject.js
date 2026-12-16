@@ -99,7 +99,7 @@ function capturePage(MAX_BYTES) {
     const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
     const head = copy.querySelector('head') || copy.insertBefore(document.createElement('head'), copy.firstChild);
     head.querySelectorAll('title, meta').forEach(n => n.remove());
-    head.insertAdjacentHTML('afterbegin', `\n<meta charset="utf-8">\n<title>${esc(document.title || location.host)}</title>\n<meta name="artboard" content="width=${vw},height=${height}">\n`
+    head.insertAdjacentHTML('afterbegin', `\n<meta charset="utf-8">\n<title>${esc(document.title || location.host)}</title>\n<meta name="artboard" content="width=${vw},height=${height}">\n<meta name="gamut-source" content="${esc(location.href.split('#')[0].slice(0, 500))}">\n`
       + [...new Set(links)].filter(Boolean).map(l => `<link rel="stylesheet" href="${esc(l)}">\n`).join('') + '<link rel="stylesheet" href="GAMUT-ASSETS/page.css">\n');
     return { title: document.title || location.host, width: vw, height, html: '<!doctype html>\n' + copy.outerHTML, css: fixVh(css), files, missed };
   })();

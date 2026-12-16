@@ -6950,7 +6950,7 @@ function paintLoopsPill() {
 // ── Design canvas (src/design/canvas.js; each canvas is a tab, src/project-tabs.js) ──────────────────────────────
 window.__design = require('./design/canvas').init({
   getSession: () => sessions.get(activeId),
-  send: (text, display) => routeToActiveSession(text, display),
+  send: (text, display, images) => routeToActiveSession(text, display, images),
   toast: (t) => showToast(t, { duration: 5000 }),
   isShown: () => tabsConfig.find(t => t.id === activeViewTabId)?.type === 'design',
   picker: () => sharedColorPicker,
