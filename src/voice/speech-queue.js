@@ -13,7 +13,7 @@
 const MAX_QUEUED = 6;
 
 function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}, onError = () => {} }) {
-  const queue = [];          // waiting: { text, sid, speed, urgent, key, file? (Promise) }
+  const queue = [];          // waiting: { text, sid, robot, speed, urgent, key, file? (Promise) }
   let current = null;        // { item, handle }
   let muted = false;
   let volume = 1;
@@ -49,12 +49,12 @@ function createSpeechQueue({ synth, play, release = () => {}, onState = () => {}
     pump();
   }
 
-  function say({ text, sid, speed = 1, urgent = false, key = '', onDone } = {}) {
+  function say({ text, sid, robot, speed = 1, urgent = false, key = '', onDone } = {}) {
     text = String(text || '').trim();
     const refuse = () => { if (onDone) try { onDone(false); } catch (_) {} return false; };
     if (!text || muted) return refuse();
     if (queue.some(q => q.key === key && q.text === text) || (current && current.item.key === key && current.item.text === text)) return refuse();
-    const item = { text, sid, speed, urgent: !!urgent, key, onDone };
+    const item = { text, sid, robot, speed, urgent: !!urgent, key, onDone };
     if (item.urgent) {
       const at = queue.findIndex(q => !q.urgent);
       queue.splice(at < 0 ? queue.length : at, 0, item);

@@ -13,7 +13,7 @@ const { IPC } = require('../ipc-channels');
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
-const { VOICES, DEFAULT_VOICE, voiceById } = require('./voices');
+const { VOICES, PEOPLE, DEFAULT_VOICE, voiceById } = require('./voices');
 const { createSpeechQueue } = require('./speech-queue');
 const { mouthFor, levelsOf } = require('./lip-sync');
 
@@ -91,7 +91,7 @@ function playFile(file, volume, text = '') {
 function hashVoice(id) {
   let h = 0;
   for (let i = 0; i < String(id).length; i++) h = (h * 31 + String(id).charCodeAt(i)) | 0;
-  return VOICES[Math.abs(h) % VOICES.length].id;
+  return PEOPLE[Math.abs(h) % PEOPLE.length].id;
 }
 
 function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () => ({}) } = {}) {
@@ -102,7 +102,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
 
   const queue = createSpeechQueue({
     synth: async (item) => {
-      const r = await ipcRenderer.invoke(IPC.VOICE_SYNTH, { text: item.text, sid: item.sid, speed: item.speed });
+      const r = await ipcRenderer.invoke(IPC.VOICE_SYNTH, { text: item.text, sid: item.sid, robot: item.robot, speed: item.speed });
       if (!r || r.error) throw new Error((r && r.error) || 'synthesis failed');
       return r.file;
     },
@@ -139,7 +139,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
   function say(text, { voice, projectId, urgent = false, key = '', force = false, onDone } = {}) {
     if (!force && !settings.enabled) { if (onDone) onDone(false); return false; }
     const v = voice ? voiceById(voice) : voiceFor(projectId);
-    return queue.say({ text, sid: v.sid, speed: settings.speed, urgent, key, onDone });
+    return queue.say({ text, sid: v.sid, robot: v.robot, speed: settings.speed, urgent, key, onDone });
   }
   // Say it now and resolve when it's been said (or skipped). Voice mode.
   function speak(text, { projectId, urgent = true } = {}) {
@@ -306,7 +306,7 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
   function sample(voiceId) {
     const v = voiceById(voiceId || settings.voice);
     queue.clear();
-    say(`Hi, I'm ${v.name}. mono: fixed the failing chat test, and all 412 pass.`, { voice: v.id, force: true, key: 'sample' });
+    say(`Hi, I'm ${v.robot ? `the ${v.name.toLowerCase()} robot` : v.name}. mono: fixed the failing chat test, and all 412 pass.`, { voice: v.id, force: true, key: 'sample' });
   }
 
   function openSettings() {

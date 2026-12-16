@@ -67,13 +67,13 @@ function sweepWavs() {
 }
 
 // Synthesize one sentence → absolute path of a WAV.
-async function synth({ text, sid = 26, speed = 1 } = {}) {
+async function synth({ text, sid = 26, robot, speed = 1 } = {}) {
   text = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
   if (!text) throw new Error('nothing to say');
   if (!engineInstalled()) throw new Error('The voice engine is not installed in this build (sherpa-onnx-node).');
   if (!models.isReady('kokoro')) await prepare('kokoro');
   sweepWavs();
-  const { file } = await worker.request({ text, sid, speed });
+  const { file } = await worker.request({ text, sid, robot, speed });
   return file;
 }
 

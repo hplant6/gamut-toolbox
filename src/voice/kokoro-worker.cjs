@@ -5,7 +5,7 @@
 //   kokoro-worker.cjs <model dir> <output dir> [threads]
 //
 // Protocol — one JSON object per line each way:
-//   in:  {"id": 7, "text": "mono: tests pass.", "sid": 26, "speed": 1}
+//   in:  {"id": 7, "text": "mono: tests pass.", "sid": 26, "speed": 1}   ("robot": "robot-evil" for one of robot-voice.cjs's)
 //   out: {"id": 7, "file": "<output dir>/00007.wav"}   or   {"id": 7, "error": "…"}
 // A ready line {"ready": true} is printed once the model has loaded.
 //
@@ -19,6 +19,7 @@
 
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
+const { ROBOTS, level } = require('./robot-voice.cjs');
 
 const [modelDir, outDir, threads = '4'] = process.argv.slice(2);
 
@@ -54,9 +55,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const text = String((req && req.text) || '').trim();
   if (!text) { process.stdout.write(JSON.stringify({ id, error: 'empty' }) + '\n'); return; }
   try {
-    const audio = tts.generate({ text, sid: Number(req.sid) || 0, speed: Number(req.speed) || 1, enableExternalBuffer: false });
+    const robot = Object.hasOwn(ROBOTS, String(req.robot)) ? ROBOTS[req.robot] : null;
+    const audio = tts.generate({ text, sid: robot ? robot.speaker : Number(req.sid) || 0, speed: (Number(req.speed) || 1) * (robot ? robot.speed : 1), enableExternalBuffer: false });
+    const samples = robot ? level(robot.effect(audio.samples, audio.sampleRate)) : audio.samples;
     const file = join(outDir, `${String(++n).padStart(5, '0')}.wav`);
-    sherpa.writeWave(file, { samples: audio.samples, sampleRate: audio.sampleRate });
+    sherpa.writeWave(file, { samples, sampleRate: audio.sampleRate });
     process.stdout.write(JSON.stringify({ id, file }) + '\n');
   } catch (err) {
     process.stdout.write(JSON.stringify({ id, error: String((err && err.message) || err) }) + '\n');
