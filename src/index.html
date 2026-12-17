@@ -58,7 +58,7 @@
       <button id="btn-new-project" title="New project, or reopen one in a tab">
         <svg width="16" height="16" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 3.75v10.5M3.75 9h10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
-      <button id="btn-new-design" title="New design, or reopen one in a tab" aria-label="New design">
+      <button id="btn-new-design" title="Canvas: start one, or open one of this project’s" aria-label="Canvas">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M5 6h5M14 6h5M14 7.2c4 .9 7 4.5 7 8.8M3 16c0-4.3 3-7.9 7-8.8"/><circle cx="3" cy="6" r="2"/><circle cx="21" cy="6" r="2"/><rect x="10" y="4" width="4" height="4"/><rect x="1" y="16" width="4" height="4"/><rect x="19" y="16" width="4" height="4"/></svg>
       </button>
     </div>
@@ -1837,7 +1837,7 @@
   </div>
 
   <!-- Voice mode's talking head (src/voice/head.mjs), loaded only when it's wanted: three's model loader is an ES module -->
-  <script type="importmap">{ "imports": { "three": "../node_modules/three/build/three.module.js", "three/examples/jsm/": "../node_modules/three/examples/jsm/" } }</script>
+  <script type="importmap">{ "imports": { "three": "../node_modules/three/build/three.module.js" } }</script>
   <script>window.loadTalkingHead = () => import('./voice/head.mjs');</script>
   <script src="renderer.js"></script>
 </body>

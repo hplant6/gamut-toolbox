@@ -1,7 +1,8 @@
 # Design canvas
 
-An endless canvas of artboards, each a real HTML page. Every canvas is a tab in the app bar, beside
-the projects; the button next to + starts one or reopens one. All four planned steps are built.
+An endless canvas of artboards, each a real HTML page. A project's canvases are part of its tab in the
+app bar: with any in `designs/`, the tab has two halves, the page and the canvas, and an arrow to the
+others when there are several. The button next to + starts one or opens one. All four planned steps are built.
 
 ## Files
 
@@ -19,7 +20,7 @@ An artboard's name is its `<title>`; its size is `<meta name="artboard" content=
 | File | Does |
 | --- | --- |
 | `src/design/store.js` | Reads and writes the files; the rules and prompts agents get (main process, no Electron) |
-| `src/project-tabs.js` | The tabs: open, close, rename, the dots (working, changed) |
+| `src/project-tabs.js` | The tabs, and each one's canvas half: which canvases there are, the one shown, rename, hide, the dots (drawing, new). Background projects are read (`overview`) when a chat there stops, and every 20 s while it works |
 | `src/design/canvas.js` | The canvas: camera, artboards, selection, prompt bar, undo (renderer) |
 | `src/design/node.js` | Elements inside an artboard: finding them, layout, order, snapping, icon colors |
 | `src/design/inspector.js`, `layers.js` | The properties panel and the layers list |

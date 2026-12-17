@@ -15,7 +15,7 @@
 // Head +Z is towards the viewer, Y up; sizes in metres (it's 0.28 tall).
 
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { GLTFLoader } from '../vendor/three/loaders/GLTFLoader.js'   // not from node_modules: builds leave its folder out (src/vendor/three/README.txt)
 
 // A mood sets how it holds itself: pose = yaw, pitch (+ looks down) and roll in radians; look = where
 // the eyes rest, wander = how far they stray from there; pucker = a small "hmm" of a mouth.

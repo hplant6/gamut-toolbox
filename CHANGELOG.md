@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Voice mode comes with you into the page tools.** With voice mode on, opening Box select, Move, Screenshot or any other tool puts it at the bottom of the tool's column. What you say is written into the tool's instruction, beside its selection chips, and Send, the ring, Enter or the headset button sends the tool. Anything you'd said before opening the tool comes along, and goes back to the chat if you cancel. Each tool's bar has a voice button too, to turn it on or off there.
+
+### Changed
+- **A project and its canvas share one tab.** When a project has designs, its tab widens to two halves, the page and the canvas, next to the same chat. One your agent makes shows up there by itself, with a dot until you've looked, also in projects you're not on. Several canvases get an arrow to pick from. Each tab remembers the half you were on, and Ctrl+its number again flips to the other. Right-click to rename or hide the canvas.
+
+### Fixed
+- **The talking head shows up in the installed app.** Releases were missing the part that loads its model, so voice mode only ever had the ring there.
+
 ## [1.33.1] - 2026-12-16
 
 ### Added

@@ -10,6 +10,10 @@
 // By default nothing is sent on a pause: tap the ring to send (Voice settings → "send when I
 // pause" brings back the automatic send). Clear throws away what it has heard so far.
 //
+// Open one of the page tools (Box select, Move, Screenshot…) and voice mode comes along: the panel
+// moves to the bottom of the tool's column, what you say is written into the tool's instruction
+// (beside its selection chips), and Send sends the tool. It goes back when the tool closes.
+//
 // You talk; when you stop (or tap the ring) it's transcribed on this machine and sent to the
 // chat. When the turn ends, a spoken version of the reply is read out in this project's
 // voice, then it listens again. Approvals are read out and answered by voice. The loop lives
@@ -24,6 +28,7 @@ const { createConversation } = require('./conversation');
 const { parseCue } = require('./cue-intent');
 const { createWave } = require('./wave');
 const { createViz3d } = require('./viz3d');
+const ChipEditor = require('../chip-editor');
 
 const ICON = {
   figma: '<svg class="figma-glyph" viewBox="0 0 38 57" xmlns="http://www.w3.org/2000/svg"><path fill="#1abcfe" d="M19 28.5a9.5 9.5 0 1 1 19 0 9.5 9.5 0 1 1-19 0z"/><path fill="#0acf83" d="M0 47.5A9.5 9.5 0 0 1 9.5 38H19v9.5a9.5 9.5 0 1 1-19 0z"/><path fill="#ff7262" d="M19 0v19h9.5a9.5 9.5 0 1 0 0-19H19z"/><path fill="#f24e1e" d="M0 9.5A9.5 9.5 0 0 0 9.5 19H19V0H9.5A9.5 9.5 0 0 0 0 9.5z"/><path fill="#a259ff" d="M0 28.5A9.5 9.5 0 0 0 9.5 38H19V19H9.5A9.5 9.5 0 0 0 0 28.5z"/></svg>',
@@ -89,7 +94,7 @@ const LABEL = {
 };
 
 function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt, answerPermission, soundsOn = () => true, addCued = null,
-  attachments = () => [], removeAttachment = () => {} }) {
+  attachments = () => [], removeAttachment = () => {}, chatBusy = () => true }) {
   const area = document.getElementById('ui-input-area');
   const panel = document.getElementById('voice-panel');
   const btn = document.getElementById('btn-voice-mode');
@@ -217,6 +222,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     interrupt: stopAgent,
     answerPermission: (approve) => { sfx.play(approve ? 'approved' : 'denied'); const s = getSession(); if (s) answerPermission(s, approve); },
     manualSend: manual,
+    tool: () => dock,
     // "remind me to …" / "add … to my to-do list" → Cued instead of the chat
     intercept: (text) => {
       const cue = addCued && parseCue(text);
@@ -298,6 +304,109 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   }
   heardEl.addEventListener('scroll', paintHeardScroll, { passive: true });
 
+  // ── In a page tool ──────────────────────────────────────────────────
+  // dock = the tool whose column voice mode is in now, or null (its own place, the composer).
+  let dock = null;
+  const toolPanels = [...document.querySelectorAll('.tool-panel')].filter(p => p.querySelector('.tp-foot .chip-editor'));
+  const strip = document.createElement('div');
+  strip.className = 'vp-dock';
+  const controls = document.createElement('div');   // Stop / Clear / mute, from the composer's footer
+  controls.className = 'vp-dock-ctl';
+  const homes = [panel, stopBtn, clearBtn, muteBtn].map((el) => {   // where each goes back to
+    const mark = document.createComment('voice mode');
+    el.before(mark);
+    return { el, mark };
+  });
+
+  function makeDock(tool) {
+    const foot = tool.querySelector('.tp-foot');
+    const editor = foot.querySelector('.chip-editor');
+    const sendBtn = foot.querySelector('.pp-btn-primary');
+    const d = {
+      tool, foot, editor, sendBtn,
+      spoken: [],          // the text nodes it wrote, so Clear takes out what was said and nothing else
+      carried: [],         // said before the tool opened: given back if it closes unsent
+      sent: false, sending: false,
+      hasSpoken: () => d.spoken.some(n => editor.contains(n) && n.data.trim()),
+      write(text) { d.spoken.push(ChipEditor.insertText(editor, text)); },
+      clear() {
+        d.spoken.forEach(n => { if (editor.contains(n)) n.remove(); });
+        d.spoken = []; d.carried = [];
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      async submit() {
+        if (tool.hidden) return 'That tool closed';
+        if (sendBtn.disabled) return 'Nothing to send here yet';
+        for (const url of figmaLinks.splice(0)) d.write('\n' + url);
+        d.sent = d.sending = true;
+        sendBtn.click();
+        d.sending = false;
+        for (let i = 0; i < 15 && !tool.hidden; i++) await new Promise(r => setTimeout(r, 100));   // the component tool looks its story up first
+        if (!tool.hidden) { d.sent = false; return 'Not sent yet · see the tool'; }
+        sfx.play('sent');
+        watchStart();
+        return true;
+      },
+    };
+    return d;
+  }
+  // A tool can end up sending nothing (no selection left, an empty report), and then no turn ever
+  // ends: don't sit there "working" with the mic off.
+  function watchStart() {
+    const t0 = performance.now(), run = entry;
+    const timer = setInterval(() => {
+      if (!on || run !== entry || phase !== 'working' || chatBusy(getSession())) { clearInterval(timer); return; }
+      if (performance.now() - t0 > 12000) { clearInterval(timer); convo.notStarted('That didn’t reach the chat · try again'); }
+    }, 250);
+  }
+  // The tool's own Send button, and Enter in its instruction, finish the phrase you're on first.
+  const takesSend = (d) => d && d === dock && !d.sending && (phase === 'listening' || phase === 'transcribing');
+  for (const tool of toolPanels) {
+    const foot = tool.querySelector('.tp-foot');
+    foot.addEventListener('click', (e) => {
+      if (!dock || dock.tool !== tool || !e.target.closest('.pp-btn-primary')) return;
+      if (!takesSend(dock)) { dock.sent = true; return; }
+      e.preventDefault(); e.stopPropagation();
+      if (phase === 'listening') tap(true);
+    }, true);
+    foot.addEventListener('keydown', (e) => {
+      if (!dock || dock.tool !== tool || e.key !== 'Enter' || e.shiftKey || e.isComposing || !e.target.closest('.chip-editor')) return;
+      if (!takesSend(dock)) { dock.sent = true; return; }
+      e.preventDefault(); e.stopPropagation();
+      if (phase === 'listening') tap(true);
+    }, true);
+    new MutationObserver(() => syncDock()).observe(tool, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  function syncDock() {
+    const open = on ? toolPanels.filter(p => !p.hidden).pop() : null;   // the last one is on top
+    if ((dock && dock.tool) === (open || null)) return;
+    const was = dock;
+    dock = open ? makeDock(open) : null;
+    closeVoiceMenu(); closeVolume(); closeFigma();
+    if (dock) {
+      strip.append(panel);
+      controls.append(stopBtn, clearBtn, muteBtn);
+      panel.append(controls);
+      (dock.sendBtn.closest('#pick-panel-btns, .pp-btns') || dock.foot.lastElementChild).before(strip);
+    } else {
+      for (const { el, mark } of homes) mark.after(el);
+      controls.remove(); strip.remove();
+    }
+    if (on && convoReady) {
+      const back = was && !was.sent ? was.carried : [];
+      if (dock) {
+        const d = dock;
+        d.carried = [...back, ...convo.toolChanged()];
+        // Once the tool has finished opening: Box select puts its selection's chip in a moment
+        // later, and text arriving before that looks to it like the selection was deleted.
+        if (d.carried.length) setTimeout(() => { if (dock === d) d.write(d.carried.join(' ')); }, 0);
+      }
+      else convo.toolChanged(back);
+    }
+    paint({});
+    paintAttach();
+  }
+
   // Muting itself when nobody's talking to it (IDLE_MUTE_MS).
   let autoMuted = false, quietSince = 0, soundAt = 0;
   function setMuted(v, auto = false) {
@@ -319,12 +428,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   }, 1000);
   // Send, from the ring, the button, Enter or a headset: if the mic had muted itself it comes back
   // on too, and with nothing said yet that's all it does.
-  function tap() {
+  // now: from a tool's own Send, which sends the tool even with nothing said.
+  function tap(now = false) {
     quietSince = performance.now();
     if (autoMuted) {
       sfx.play('micToggle');
       setMuted(false);
-      if (!shown.length && !attachments().length && !figmaLinks.length) return;
+      if (now !== true && !(dock && dock.hasSpoken()) && !shown.length && !attachments().length && !figmaLinks.length) return;
     }
     convo.tap();
   }
@@ -338,7 +448,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     panel.dataset.phase = phase;
     paintHead();
     let text = LABEL[phase] || '';
-    if (phase === 'listening' && manual()) text = 'Listening · tap to send';
+    if (phase === 'listening' && (manual() || dock)) text = 'Listening · tap to send';
     if ((phase === 'listening' || phase === 'asking') && muted) text = autoMuted ? 'Mic off, it was quiet · tap to talk' : 'Mic off · tap the mic to talk';
     if (phase === 'failed' && p.error) text = 'Problem: ' + p.error;
     if (p.note) { note = p.note; noteUntil = performance.now() + 3000; }
@@ -362,7 +472,7 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     if (replayBtn) { replayBtn.hidden = !(convoReady && convo.lastSpoken()); replayBtn.disabled = phase !== 'listening'; }
     if ('held' in p) held = p.held || '';
     if (phase !== 'working') held = '';
-    clearBtn.hidden = !((phase === 'listening' && manual()) || (phase === 'working' && held));
+    clearBtn.hidden = !((phase === 'listening' && (dock ? dock.hasSpoken() : manual())) || (phase === 'working' && held));
     if (phase === 'working') closeVoiceMenu();
     const micOff = muted || phase === 'working';   // the mic is off while Claude works
     muteBtn.innerHTML = micOff ? ICON.micOff : ICON.mic;
@@ -477,6 +587,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     paintVoices();
     paintVolume();
     paint({ phase: 'starting' });
+    paintToolButtons();
+    syncDock();   // turned on inside a tool
     wave.start();
     startViz();
     startHead();
@@ -507,6 +619,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function exit() {
     if (!on) return;
     on = false;
+    syncDock();   // out of the tool, leaving what was said in its instruction
+    paintToolButtons();
     if (autoMuted) setMuted(false);   // next time starts with the mic on
     ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });
     convo.stop();
@@ -534,6 +648,17 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   function showToastSafe(t) { try { (window.showToast || (() => {}))(t, { duration: 4000 }); } catch (_) {} }
 
   btn.addEventListener('click', () => (on ? exit() : enter()));
+  // The same switch in each tool's bar (makeToolComposerBar in renderer.js).
+  const toolBtns = [...document.querySelectorAll('.tp-voice-btn')];
+  function paintToolButtons() {
+    for (const b of toolBtns) {
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.title = on ? 'Back to typing' : 'Voice mode — say what to change';
+    }
+  }
+  toolBtns.forEach(b => b.addEventListener('click', () => (on ? exit() : enter())));
+  paintToolButtons();
   endBtn.addEventListener('click', () => { if (phase === 'listening' || phase === 'asking') tap(); });
   replayBtn?.addEventListener('click', () => convo.replay());
 
@@ -541,8 +666,8 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   // next message; here they show as thumbnails you can take off again.
   function paintAttach() {
     if (!attachEl) return;
-    const list = on ? attachments() : [];
-    const links = on ? figmaLinks : [];
+    const list = on && !dock ? attachments() : [];   // the composer's: they stay there while a tool is open
+    const links = on && !dock ? figmaLinks : [];
     attachEl.hidden = !list.length && !links.length;
     attachEl.replaceChildren(...links.map((url) => {
       const chip = document.createElement('span');
@@ -572,16 +697,17 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   }
   // After the composer's drop handler has added them.
   area.addEventListener('drop', () => { if (on) setTimeout(paintAttach, 0); });
-  ring.addEventListener('click', tap);
+  ring.addEventListener('click', () => tap());
   stopBtn.addEventListener('click', stopAgent);
-  clearBtn.addEventListener('click', () => { sfx.play('denied'); convo.clear(); });
+  const clearAll = () => { sfx.play('denied'); dock?.clear(); convo.clear(); };
+  clearBtn.addEventListener('click', clearAll);
   // Headset buttons (media keys, held by main while voice mode is on): one press = Send (or skip
   // what it's saying), double press / previous = Clear.
   ipcRenderer.send(IPC.VOICE_MEDIA_KEYS, { on: false });   // a reload mid-voice-mode left them held
   ipcRenderer.on(IPC.VOICE_MEDIA_KEY, (_, { action } = {}) => {
     if (!on) return;
     if (action === 'send') tap();
-    else if (action === 'clear' && !clearBtn.hidden) { sfx.play('denied'); convo.clear(); }
+    else if (action === 'clear' && !clearBtn.hidden) clearAll();
   });
   // Keyboard, like the headset: Enter = Send (or skip what it's saying), Escape = Clear.
   // Stays out of the way of text fields, open menus/pickers and modals.
@@ -597,9 +723,9 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       if (!(phase === 'listening' || phase === 'asking' || phase === 'speaking')) return;
       e.preventDefault();   // also stops a focused footer button from clicking itself
       tap();
-    } else if (!clearBtn.hidden) {
+    } else if (!clearBtn.hidden && !dock) {   // in a tool, Escape closes the tool
       e.preventDefault();
-      sfx.play('denied'); convo.clear();
+      clearAll();
     }
   });
   // Figma — you can't say a URL, so paste one: it goes with the next thing you send (the

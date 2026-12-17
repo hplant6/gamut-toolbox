@@ -267,7 +267,7 @@ const IPC = Object.freeze({
   LOOPS_FOCUS: 'loops-focus',                       // renderer → main: { name } — open that loop's card in the Loops view
   LOOPS_SUMMARY: 'loops-summary',                   // invoke → { up, total, you } from Loopdeck, for the Loops pill's badge
   SHOW_PROJECT_ADD_MENU: 'show-project-add-menu',   // add-tab button → native menu (Create new / reopen a project)
-  SHOW_DESIGN_ADD_MENU: 'show-design-add-menu',     // design button → native menu (new design / reopen one)
+  SHOW_DESIGN_ADD_MENU: 'show-design-add-menu',     // design button, or a tab's canvas arrow → native menu (new canvas / open one)
   SHOW_PROJECT_TAB_MENU: 'show-project-tab-menu',   // right-click a project tab → native menu (close / close others)
   PROJECT_TAB_ACTION: 'project-tab-action',         // main → renderer: the item picked in either menu
   SINGLE_PANE: 'single-pane',

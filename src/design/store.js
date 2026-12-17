@@ -233,7 +233,7 @@ function agentLines(projectDir, shellPath = (p) => p) {
   return [
     '',
     '### Design canvas',
-    'Gamut Toolbox has design canvases: each a set of artboards, shown in its own tab. When the user asks for a mockup, a design, layout ideas or variations (rather than working code), put them there instead of building UI in the project: write each as a file at',
+    'Gamut Toolbox has design canvases: each a set of artboards, shown in the project\'s tab. When the user asks for a mockup, a design, layout ideas or variations (rather than working code), put them there instead of building UI in the project: write each as a file at',
     '',
     `\`${path.join(dir, '<canvas>', '<artboard>.html')}\`${sh !== dir ? ` (\`${sh}/<canvas>/<artboard>.html\` from a shell)` : ''}`,
     '',

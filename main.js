@@ -6092,15 +6092,18 @@ ipcMain.on(IPC.SHOW_PROJECT_ADD_MENU, (_, { x, y, projects } = {}) => {
 });
 ipcMain.on(IPC.SHOW_DESIGN_ADD_MENU, (_, { x, y, designs: list } = {}) => {
   Menu.buildFromTemplate([
-    { label: 'New design', click: () => sendProjectTabAction({ type: 'design-create' }) },
+    { label: 'New canvas', click: () => sendProjectTabAction({ type: 'design-create' }) },
     { type: 'separator' },
-    { label: 'Reopen a design', enabled: false },
-    ...(Array.isArray(list) ? list.slice(0, 25) : []).map(d => ({ label: menuLabel(d.title), click: () => sendProjectTabAction({ type: 'design-open', id: String(d.id) }) })),
+    ...(Array.isArray(list) ? list.slice(0, 25) : []).map(d => ({ label: menuLabel(d.title) + (d.fresh ? '  •  new' : ''), type: 'checkbox', checked: !!d.on, click: () => sendProjectTabAction({ type: 'design-open', id: String(d.id) }) })),
   ]).popup({ window: mainWindow, x: Math.round(x || 0), y: Math.round(y || 0) });
 });
-ipcMain.on(IPC.SHOW_PROJECT_TAB_MENU, (_, { x, y, id, others, design } = {}) => {
+ipcMain.on(IPC.SHOW_PROJECT_TAB_MENU, (_, { x, y, id, others, canvas } = {}) => {
   Menu.buildFromTemplate([
-    ...(design ? [{ label: 'Rename', click: () => sendProjectTabAction({ type: 'design-rename', id: String(id) }) }] : []),
+    ...(canvas ? [
+      { label: 'Rename canvas', click: () => sendProjectTabAction({ type: 'design-rename', id: String(id) }) },
+      { label: 'Hide canvas', toolTip: 'The designs stay in the project', click: () => sendProjectTabAction({ type: 'design-hide', id: String(id) }) },
+      { type: 'separator' },
+    ] : []),
     { label: 'Close tab', click: () => sendProjectTabAction({ type: 'close', id: String(id) }) },
     { label: 'Close other tabs', enabled: !!others, click: () => sendProjectTabAction({ type: 'close-others', id: String(id) }) },
     { type: 'separator' },
@@ -7270,6 +7273,13 @@ const DESIGN_OPS = {
 };
 ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
   try {
+    // Any open project's canvases, for its tab: the one thing asked about projects in the background.
+    if (r.op === 'overview') {
+      if (!r.dir) return {};
+      await fsp.access(r.dir);   // a share that isn't answering isn't a project without canvases
+      const list = await designs.listCanvases(r.dir);
+      return { canvases: await Promise.all(list.map(async c => ({ ...c, print: await designs.fingerprint(r.dir, c.id).catch(() => '') }))) };
+    }
     if (!r.dir && r.op === 'list') r = { ...r, dir: currentProjectDir };
     if (!r.dir || r.dir !== currentProjectDir) return r.op === 'list' ? { dir: currentProjectDir, canvases: [] } : { error: 'That project isn’t open any more.' };
     const op = Object.hasOwn(DESIGN_OPS, r.op) ? DESIGN_OPS[r.op] : null;

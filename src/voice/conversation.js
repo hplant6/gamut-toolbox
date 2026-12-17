@@ -16,6 +16,8 @@
 //   • An approval is read out and answered by voice: "yes/allow/go ahead" or "no/deny".
 //     Anything else is asked once more; the on-screen buttons keep working throughout.
 //   • The mic is never open while it speaks (no hearing itself).
+//   • With a page tool open (tool() → { write, submit }), each phrase is written into the tool's
+//     instruction instead of being kept here, and a tap sends the tool. Pauses never send then.
 
 const YES = /^(yes|yeah|yep|yup|sure|ok(ay)?|allow( it)?|approve[d]?|go( ahead)?|do it|please do|sounds good)\b/i;
 const NO = /^(no|nope|nah|deny|don'?t|do not|stop|cancel|reject)\b/i;
@@ -42,6 +44,7 @@ function createConversation(deps) {
     manualSend = () => true,   // () → boolean: tap to send instead of sending on a pause
     intercept = () => null,    // (text) → what to say back if it was handled here (not sent), else null
     hasAttachments = () => false,   // () → boolean: images dropped in, waiting to go with the next send
+    tool = () => null,   // () → the open tool { write(text), submit() → Promise<true | why not> }, or null
     onPhase = () => {},  // ({ phase, heard, error, live })
     onDraft = () => {},  // (text): the phrase being said, as it's heard so far; '' = none, or it's finished
   } = deps;
@@ -56,9 +59,11 @@ function createConversation(deps) {
   let loopingRun = -1;    // only one listening loop per run (two would cancel each other's listen forever)
   let pieces = [];        // tap-to-send: the phrases transcribed so far
   let clearGen = 0;       // bumps on clear(): transcriptions still on their way are dropped
+  let tapTool = null;     // the tool that was open when you tapped: the one to send
   let tapped = false;     // the last listen ended on a tap (Send / the ring), not on its own
 
   let unclear = null;     // tap-to-send: the last recording a tap got no words from; tried again with what follows
+  let wordsLost = false;  // …because something was said and not understood (rather than nothing said)
   let miss = '';          // why the last tap had nothing to send (shown, so a tap never just does nothing)
 
   const joinPieces = () => pieces.map((t) => String(t).trim()).filter(Boolean).join(' ');
@@ -115,7 +120,7 @@ function createConversation(deps) {
   // Tap to send: listen until the tap, transcribing each phrase as it ends.
   async function listenManual(myRun) {
     pieces = [];
-    miss = '';
+    miss = ''; wordsLost = false;
     let failed = '', lost = null;
     let chain = Promise.resolve();
     const addSeg = (seg) => {
@@ -134,7 +139,8 @@ function createConversation(deps) {
         onDraft('', !!t);   // the finished phrase takes its place
         if (!t) { lost = clip; return; }
         lost = null;
-        pieces.push(t);
+        const dest = tool();
+        if (dest) dest.write(t); else pieces.push(t);
         heard = joinPieces();
         onPhase({ phase, heard, pieces: [...pieces], live: true });
       }).finally(() => { finishing--; });
@@ -150,6 +156,7 @@ function createConversation(deps) {
     const text = joinPieces();
     if (!text) {
       miss = failed ? `Couldn’t transcribe that: ${failed}` : lost ? 'Didn’t catch that · say a bit more' : 'Nothing heard yet · is the right mic on?';
+      wordsLost = !!(failed || lost);
       if (lost && lost.length <= UNCLEAR_MAX) unclear = lost;
     }
     onDraft('');
@@ -165,12 +172,24 @@ function createConversation(deps) {
     try { await loopBody(myRun); } finally { if (loopingRun === myRun) loopingRun = -1; }
   }
   async function loopBody(myRun) {
+    let warned = false;   // a tool's send was held back once for words it didn't catch
     while (myRun === run && phase !== 'off') {
       if (phase === 'listening' || phase === 'asking') {
-        const text = (phase === 'listening' && manualSend()) ? await listenManual(myRun) : await listenOnce(myRun);
+        const text = (phase === 'listening' && (manualSend() || tool())) ? await listenManual(myRun) : await listenOnce(myRun);
         if (myRun !== run) return;
         const wasTapped = tapped;
         tapped = false;
+        const dest = phase === 'listening' && wasTapped && tapTool === tool() ? tapTool : null;
+        if (dest) {
+          if (text) { dest.write(text); heard = ''; }   // said just before the tool opened
+          // Something was said and lost: say so rather than send without it. Once; a second tap sends.
+          if (wordsLost && !warned) { warned = true; onPhase({ phase, heard, note: miss }); continue; }
+          const sent = await dest.submit();
+          if (myRun !== run || phase !== 'listening') return;
+          if (sent === true) { heard = ''; unclear = null; set('working', { sent: '' }); }
+          else { warned = false; onPhase({ phase, heard, note: sent || miss }); }
+          continue;
+        }
         if (!text) {
           // Sent with nothing said, but images dropped in: they go on their own. (Only on a tap:
           // a stretch of silence never sends anything.)
@@ -251,7 +270,7 @@ function createConversation(deps) {
     },
     // The ring: send what you've said now / skip what it's saying.
     tap() {
-      if (phase === 'listening' || phase === 'asking') { tapped = true; mic.finishNow(); }
+      if (phase === 'listening' || phase === 'asking') { tapped = true; tapTool = tool(); mic.finishNow(); }
       else if (phase === 'speaking') skipSpeech();
     },
     // The chat finished a turn: say the spoken version, then listen (or send what was held).
@@ -290,6 +309,25 @@ function createConversation(deps) {
     errored(message) {
       if (phase === 'off') return;
       sayThen(message || 'The chat hit an error.', 'listening');
+    },
+    // A tool opened or closed. Opening it takes the phrases heard so far (returned, for the tool's
+    // instruction); closing it unsent can give them back. A listen that would send on a pause is
+    // started over as one that doesn't, and back.
+    toolChanged(back) {
+      const took = back ? [] : pieces;
+      pieces = back ? [...back, ...pieces] : [];
+      heard = joinPieces();
+      if (phase === 'listening') {
+        onPhase({ phase, heard, pieces: [...pieces], live: true });
+        if (!manualSend()) mic.cancel();
+      }
+      return took;
+    },
+    // It was sent, but the chat never started on it: listen again.
+    notStarted(note) {
+      if (phase !== 'working') return;
+      set('listening', { note });
+      loop(run);
     },
     // Throw away what's been heard and not sent yet (and anything held while the agent works).
     clear() {

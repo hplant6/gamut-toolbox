@@ -158,6 +158,34 @@ function insertChip(el, chip, point) {
   return chip;
 }
 
+// Put dictated words in, at the caret (or the end), spaced from what's around them. Unlike
+// insertChip it leaves the focus alone: you may be busy in another field while you talk.
+// Returns the text node, so what was dictated can be taken out again.
+function insertText(el, text) {
+  const node = document.createTextNode(text + ' ');
+  const at = caretRange(el);
+  if (at) {
+    const range = at.cloneRange();
+    range.collapse(false);   // beside a selection, never over it
+    const prev = valueOf(el).slice(0, offsetAt(el, range.startContainer, range.startOffset)).slice(-1);
+    if (prev && !/\s/.test(prev)) node.data = ' ' + node.data;
+    range.insertNode(node);
+  } else {
+    if (el.lastChild && el.lastChild.nodeName === 'BR') el.lastChild.remove();
+    if (/\S$/.test(valueOf(el))) node.data = ' ' + node.data;
+    el.append(node);
+  }
+  // The caret goes after it, so the next phrase (or selection chip) follows on.
+  const after = document.createRange();
+  after.setStart(node, node.length); after.collapse(true);
+  const s = document.getSelection();
+  if (s && s.rangeCount && el.contains(s.anchorNode)) { s.removeAllRanges(); s.addRange(after); }
+  el._savedRange = after.cloneRange();
+  el.scrollTop = el.scrollHeight;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return node;
+}
+
 // Take a chip out and tell the editor, as if it had been backspaced over.
 function removeChip(chip) {
   const el = chip.closest('[contenteditable]:not([contenteditable="false"])');
@@ -167,4 +195,4 @@ function removeChip(chip) {
 
 const chips = (el) => [...el.querySelectorAll('.composer-chip')];
 
-module.exports = { install, insertChip, removeChip, chips, serialize: valueOf };
+module.exports = { install, insertChip, insertText, removeChip, chips, serialize: valueOf };

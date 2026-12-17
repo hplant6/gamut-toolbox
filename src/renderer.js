@@ -2042,7 +2042,13 @@ function makeToolComposerBar(foot) {
 
   const persona = makeToolPersonaControl();
 
-  bar.append(attachBtn, persona.wrap);
+  // Voice mode in this tool (src/voice/voice-mode.js wires it, and shows whether it's on).
+  const voiceBtn = document.createElement('button');
+  voiceBtn.type = 'button';
+  voiceBtn.className = 'tp-tool-btn tp-voice-btn';
+  voiceBtn.innerHTML = document.querySelector('#btn-voice-mode svg').outerHTML;
+
+  bar.append(attachBtn, voiceBtn, persona.wrap);
   // Box/Lasso: Add Selection now lives in the panel header, beside New Selection
   // (index.html #pick-panel-add) — initPickPanel wires it by id regardless of where it
   // sits in the DOM. This composer toolbar just gets the Screenshot toggle.
@@ -3347,6 +3353,7 @@ window.__voiceMode = require('./voice/voice-mode').init({
   removeAttachment: (p) => { for (const c of ChipEditor.chips(uiTextarea)) if (c.dataset.path === p) c.remove(); uiTextarea.dispatchEvent(new Event('input')); },
   interrupt: () => interruptActiveSession(),
   soundsOn: () => Notif.isOn(),   // the same switch as the chat's alert sounds
+  chatBusy: (s) => !s || s.status !== 'ready' || !!s._pendingSpawn,
   addCued: (text, category, s) => window.__cuedAdd?.(text, category, s),   // "remind me to …" → Cued
   answerPermission: (s, approve) => {
     const card = s.permStackEl && s.permStackEl.querySelector('.acp-permission:not(.leaving)');
@@ -6786,7 +6793,7 @@ function activateViewTab(tabId, silent = false) {
   // The tool rail shows/hides with the view → reposition the active chat's scroll button.
   const _sess = sessions.get(activeId);
   if (_sess && _sess.type === 'acp') updateScrollBtn(_sess.msgsEl, _sess.scrollBtnEl);
-  window.__projectTabs?.viewChanged(isDesign);   // the lit tab is the design's, or the project's
+  window.__projectTabs?.viewChanged(isDesign);   // the lit half of the project's tab
 }
 window.addEventListener('resize', () => {
   const s = sessions.get(activeId);
@@ -9381,11 +9388,7 @@ ipcRenderer.on(IPC.BROWSER_DID_NAVIGATE, (_, info) => {
 
   // ── selection chips in the instruction ────────────────────────
   const SEL_GLYPH = '<svg class="chip-glyph" viewBox="0 0 18 18" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="2.2 2.2" aria-hidden="true"><rect x="2.75" y="2.75" width="12.5" height="12.5" rx="1.5"/></svg>';
-  let savedRange = null;   // where the cursor was in the editor — Add Selection inserts there
-  document.addEventListener('selectionchange', () => {
-    const s = document.getSelection();
-    if (s && s.rangeCount && editor.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange();
-  });
+  // Add Selection inserts where the cursor was: the chip editor's _savedRange, which dictation moves along too.
   const chipEls = () => [...editor.querySelectorAll('.pp-sel-chip')];
   // Selection numbers are the chips' order in your text — what [Selection 1] means is
   // whichever chip reads first, however the selections happened to be drawn.
@@ -9447,14 +9450,15 @@ ipcRenderer.on(IPC.BROWSER_DID_NAVIGATE, (_, info) => {
   function insertChip(id) {
     const chip = makeChip(id);
     const space = document.createTextNode(' ');
-    let range = savedRange && editor.contains(savedRange.startContainer) ? savedRange : null;
+    const saved = editor._savedRange;
+    let range = saved && editor.contains(saved.startContainer) ? saved : null;
     if (range) { range.deleteContents(); range.insertNode(space); range.insertNode(chip); }
     else { editor.append(chip, space); }
     const after = document.createRange();
     after.setStart(space, 1); after.collapse(true);
     editor.focus();
     const s = document.getSelection(); s.removeAllRanges(); s.addRange(after);
-    savedRange = after.cloneRange();
+    editor._savedRange = after.cloneRange();
     syncEmpty();
   }
   function activateSelection(id) {
@@ -9522,7 +9526,7 @@ ipcRenderer.on(IPC.BROWSER_DID_NAVIGATE, (_, info) => {
     if (filterSelect) filterSelect.value = '';   // reset to "Filter: All"
     filterInput.value = '';
     editor.innerHTML = '';
-    savedRange = null;
+    editor._savedRange = null;
     render();
     pushHighlight();         // nothing highlighted until hover/open
     panel.hidden = false;
@@ -9554,7 +9558,7 @@ ipcRenderer.on(IPC.BROWSER_DID_NAVIGATE, (_, info) => {
     document.getElementById('toolbar')?.classList.remove('hidden-by-pick');
     hovered = null;
     rows = []; listEl.innerHTML = '';
-    editor.innerHTML = ''; savedRange = null;
+    editor.innerHTML = ''; editor._savedRange = null;
     selections.clear(); activeSel = null;
     syncEmpty();
   }
@@ -15163,7 +15167,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     activate: (id) => activateProjectById(id),
     // Clicking a project tab while Loops or Storybook is up goes back to the Browser.
     tabClicked: () => { const t = tabsConfig.find(x => x.id === activeViewTabId); if (t && PILL_VIEW_TYPES.has(t.type)) showBrowserView(); },
-    // A design's tab: the canvas fills the right side, next to the project's chat.
+    // A tab's canvas half: the canvas fills the right side, next to the project's chat.
     showDesignView: () => {
       const t = tabsConfig.find(x => x.type === 'design');
       if (t && t.id !== activeViewTabId) activateViewTab(t.id);

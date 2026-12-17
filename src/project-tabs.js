@@ -7,9 +7,10 @@
 // plus the projects without a tab. Each tab carries a status dot rolled up from its chats (session-events) and a
 // mark while any of its servers is up.
 //
-// Designs get tabs here too (src/design/canvas.js): one per canvas, opened from the design
-// button. A design belongs to its project, so showing one makes that project active, with the
-// canvas where its page would be. Ids in the list: a project's own, or d:<project>:<canvas>.
+// A project's design canvases (src/design/canvas.js) are part of its tab: with any in its designs/
+// folder the tab widens to two halves, the page and the canvas, and a click on either shows it
+// beside the same chat. They're found on disk, so one an agent made is simply there, with a dot
+// until you've looked. Tabs you're not on show the canvas as just its icon.
 //
 // Owns no project data: everything goes through the api handed to init() by the project
 // switcher in renderer.js, which owns the registry, activation and server control.
@@ -19,7 +20,7 @@ const { ipcRenderer } = require('electron');
 const sessionEvents = require('./session-events');
 
 const LS_OPEN = 'cathode-open-projects';   // ordered ids of projects with a tab
-const LS_DESIGNS = 'cathode-design-titles';  // design tab id → its name
+const LS_CANVASES = 'cathode-canvases';      // project id → { list: [{ id, title, print }], last, on, hidden, fresh: [ids] }
 const SERVER_POLL_MS = 5000;
 
 const STATE_LABEL = {
@@ -32,14 +33,8 @@ const STATE_LABEL = {
 
 const ICON_CLOSE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>';
 
+const ICON_MORE = '<svg viewBox="0 0 18 18" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7l4.5 4.5L13.5 7"/></svg>';
 const ICON_DESIGN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h5M14 6h5M14 7.2c4 .9 7 4.5 7 8.8M3 16c0-4.3 3-7.9 7-8.8"/><circle cx="3" cy="6" r="2"/><circle cx="21" cy="6" r="2"/><rect x="10" y="4" width="4" height="4"/><rect x="1" y="16" width="4" height="4"/><rect x="19" y="16" width="4" height="4"/></svg>';
-
-const designId = (pid, canvas) => `d:${pid}:${canvas}`;
-function parseDesign(id) {   // → { pid, canvas }, or null for a project's tab
-  const at = String(id).lastIndexOf(':');
-  return String(id).startsWith('d:') && at > 2 ? { pid: id.slice(2, at), canvas: id.slice(at + 1) } : null;
-}
-const ownerOf = (id) => { const d = parseDesign(id); return d ? d.pid : id; };
 
 function init(api) {
   const strip   = document.getElementById('project-tabs');
@@ -61,50 +56,89 @@ function init(api) {
       ids = a && known.has(a) ? [a] : [];
       writeOpen(ids);
     }
-    const kept = ids.filter(id => known.has(ownerOf(id)));
+    const kept = ids.filter(id => known.has(id));   // (canvases had tabs of their own before 1.34: those ids go too)
     if (kept.length !== ids.length) writeOpen(kept);
     return kept;
   }
 
   let serversUp = new Set();   // project ids with at least one server answering
 
-  // ── designs ─────────────────────────────────────────────────────
-  let design = null;            // the design on screen (its tab id), or null: the project itself is
-  let leftAt = { id: '', t: 0 };
+  // ── canvases ────────────────────────────────────────────────────
+  let design = null;            // the canvas on screen, { pid, canvas }, or null: the project's page is
+  let leftAt = { pid: '', canvas: '', t: 0 };
   let renaming = false;
-  const unseen = new Set();     // designs changed while their tab was in the background
-  const titles = (() => { try { return JSON.parse(localStorage.getItem(LS_DESIGNS) || '{}') || {}; } catch (_) { return {}; } })();
-  const saveTitles = () => { const open = new Set(openIds()); for (const k of Object.keys(titles)) if (!open.has(k)) delete titles[k]; try { localStorage.setItem(LS_DESIGNS, JSON.stringify(titles)); } catch (_) {} };
-  const shownId = () => design || api.getActiveId();
+  const known = (() => { try { return JSON.parse(localStorage.getItem(LS_CANVASES) || '{}') || {}; } catch (_) { return {}; } })();
+  const saveKnown = () => { try { localStorage.setItem(LS_CANVASES, JSON.stringify(known)); } catch (_) {} };
+  const of = (pid) => known[pid] || (known[pid] = { list: null, last: '', on: false, hidden: false, fresh: [] });   // list null: never looked
+  const canvasesOf = (pid) => of(pid).list || [];
+  const hasCanvas = (pid) => canvasesOf(pid).length > 0 && !of(pid).hidden;
+  const isShown = (pid, canvas) => !!design && design.pid === pid && design.canvas === canvas;
+  // The one its half stands for: the one on screen, else one you haven't seen, else the last you had open.
+  function targetOf(pid) {
+    const list = canvasesOf(pid), k = of(pid);
+    const id = design && design.pid === pid ? design.canvas : k.fresh.find(x => list.some(c => c.id === x)) || k.last;
+    return list.find(c => c.id === id) || list[0] || null;
+  }
   const dirOfProject = (pid) => (api.loadProjects().find(p => p.id === pid) || {}).rootDir || '';
   const askDesigns = async (op, args = {}) => (await ipcRenderer.invoke(IPC.DESIGN, { op, dir: dirOfProject(api.getActiveId()), ...args })) || {};
 
-  function addTab(id) {   // new tabs land right after the one you're on, like a browser
-    const ids = openIds();
-    if (ids.includes(id)) return;
-    const prev = ids.indexOf(lastActive);
-    ids.splice(prev >= 0 ? prev + 1 : ids.length, 0, id);
-    writeOpen(ids);
+  // Read a project's canvases again, open or in the background, and note what's new in them.
+  const reading = new Map();   // project id → the read under way
+  function look(pid) {
+    if (reading.has(pid)) { reading.get(pid).again = true; return reading.get(pid).done; }
+    const job = { again: false };
+    job.done = (async () => { do { job.again = false; await lookOnce(pid); } while (job.again); })().finally(() => reading.delete(pid));
+    reading.set(pid, job);
+    return job.done;
   }
-  async function showDesign(id) {
-    const d = parseDesign(id);
-    design = id; unseen.delete(id);
-    if (d.pid !== api.getActiveId()) api.activate(d.pid);
-    addTab(id);
-    lastActive = id;
+  async function lookOnce(pid) {
+    const dir = dirOfProject(pid);
+    if (!dir) return;
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'overview', dir }).catch(() => null);
+    if (!r || !r.canvases || dirOfProject(pid) !== dir) return;   // couldn't be read: keep what we had
+    const k = of(pid), was = k.list, had = new Map((was || []).map(c => [c.id, c.print]));
+    const changed = was ? r.canvases.filter(c => had.get(c.id) !== c.print && c.boards) : [];
+    // A pile of new ones at once is a git checkout, not somebody drawing.
+    const checkout = changed.filter(c => !had.has(c.id)).length > 2;
+    const own = (c) => isShown(pid, c.id) || (leftAt.pid === pid && leftAt.canvas === c.id && Date.now() - leftAt.t < 4000);   // your own last edit
+    const fresh = checkout ? [] : changed.filter(c => !own(c)).map(c => c.id);
+    k.list = r.canvases.map(({ id, title, print }) => ({ id, title, print }));
+    k.fresh = [...new Set([...k.fresh, ...fresh])].filter(id => k.list.some(c => c.id === id) && !isShown(pid, id));
+    if (fresh.length) k.hidden = false;
+    saveKnown(); render();
+  }
+
+  async function showCanvas(pid, canvas) {
+    design = { pid, canvas };
+    if (pid !== api.getActiveId()) api.activate(pid);
+    const k = of(pid);
+    k.last = canvas; k.on = true; k.hidden = false; k.fresh = k.fresh.filter(x => x !== canvas); saveKnown();
+    addTab(pid);
     api.showDesignView();
     render();
-    const title = await window.__design.open(d.canvas);
-    if (title === undefined || design !== id) return false;
-    if (title === null) { api.toast('That design isn’t in the project any more.'); dropDesign(id); return false; }
-    titles[id] = title; saveTitles(); render();
+    const title = await window.__design.open(canvas);
+    if (title === undefined || !isShown(pid, canvas)) return false;
+    if (title === null) { api.toast('That canvas isn’t in the project any more.'); lost(pid, canvas); return false; }
+    const c = canvasesOf(pid).find(x => x.id === canvas);
+    if (c) c.title = title; else k.list = [{ id: canvas, title, print: '' }, ...canvasesOf(pid)];
+    saveKnown(); render();
     return true;
   }
-  function dropDesign(id) {
-    const was = design === id;
-    writeOpen(openIds().filter(x => x !== id));
-    unseen.delete(id); saveTitles();
-    if (was) { design = null; lastActive = api.getActiveId(); api.tabClicked?.(); }   // back to its project
+  function showPage(pid) {
+    if (pid !== api.getActiveId()) api.activate(pid);
+    api.tabClicked?.();   // off the canvas, Loops or Storybook: back to the Browser
+  }
+  // It's gone from the folder: on to the next canvas, or the project's page.
+  function lost(pid, canvas) {
+    const k = of(pid), was = isShown(pid, canvas);
+    k.list = canvasesOf(pid).filter(c => c.id !== canvas); k.fresh = k.fresh.filter(x => x !== canvas);
+    saveKnown();
+    if (was) { const next = targetOf(pid); if (next) showCanvas(pid, next.id); else showPage(pid); }
+    render();
+  }
+  function hideCanvas(pid) {   // nothing is deleted; it's back with the next drawing, or from the design button
+    of(pid).hidden = true; of(pid).fresh = []; saveKnown();
+    if (design && design.pid === pid) showPage(pid);
     render();
   }
   let creating = false;
@@ -118,66 +152,83 @@ function init(api) {
       const r = await askDesigns('create', { title: n ? `Untitled design ${n + 1}` : 'Untitled design' });
       if (!r.id) { api.toast(r.error || 'That design couldn’t be made.'); return; }
       if (pid !== api.getActiveId()) return;
-      if (await showDesign(designId(pid, r.id))) document.getElementById('ds-ask')?.focus();
+      if (await showCanvas(pid, r.id)) document.getElementById('ds-ask')?.focus();
+      look(pid);
     } finally { creating = false; }
   }
-  const select = (id) => {
-    if (parseDesign(id)) { if (id !== design) showDesign(id); return; }
-    if (id !== api.getActiveId()) api.activate(id);
-    if (design) api.tabClicked?.();
+  // To a tab, on the half you were last on.
+  const select = (pid) => {
+    const c = of(pid).on && hasCanvas(pid) && targetOf(pid);
+    if (c) { if (!isShown(pid, c.id)) showCanvas(pid, c.id); } else showPage(pid);
   };
-  async function rename(id) {
-    if (design !== id && !(await showDesign(id))) return;
-    const tab = strip.querySelector(`.project-tab[data-id="${CSS.escape(id)}"]`), el = tab && tab.querySelector('.pt-name');
+  async function rename(pid) {
+    const c = targetOf(pid);
+    if (!c || (!isShown(pid, c.id) && !(await showCanvas(pid, c.id)))) return;
+    const tab = tabOf(pid), el = tab && tab.querySelector('.pt-canvas-name');
     if (!el || renaming) return;
     renaming = true; tab.draggable = false;
+    el.textContent = c.title;
     el.contentEditable = 'plaintext-only'; el.spellcheck = false; el.focus();
     getSelection().selectAllChildren(el);
     const done = (keep) => {
       if (!renaming) return;
       renaming = false;
       const name = el.textContent.trim().slice(0, 80);
-      if (keep && name && name !== titles[id] && design === id) { titles[id] = name; window.__design.renameCanvas(name); }
+      if (keep && name && name !== c.title && isShown(pid, c.id)) { titled(pid, c.id, name); window.__design.renameCanvas(name); }
       render();
     };
     el.addEventListener('blur', () => done(true));
     el.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(true); } else if (e.key === 'Escape') { e.preventDefault(); done(false); } });
   }
-  // The view on the right changed, from anywhere: off the canvas, the project's own tab is lit.
+  function titled(pid, canvas, title) {
+    const c = canvasesOf(pid).find(x => x.id === canvas);
+    if (c) { c.title = title; saveKnown(); render(); }
+  }
+  // The view on the right changed, from anywhere: off the canvas, the page's half is lit.
   function viewChanged(isDesign) {
     if (isDesign || !design) return;
-    leftAt = { id: design, t: Date.now() };
-    design = null; lastActive = api.getActiveId();
+    const { pid, canvas } = design;
+    leftAt = { pid, canvas, t: Date.now() };
+    if (pid === api.getActiveId()) { of(pid).on = false; saveKnown(); }   // you chose its page; going to another project doesn't change which half it was on
+    design = null;
+    setTimeout(() => look(pid), 1500);   // takes in your last edit, so it isn't news later
     render();
   }
-  ipcRenderer.on(IPC.DESIGN_CHANGED, async (_, { dir, canvases = [], added = [], removed = [] } = {}) => {
+  ipcRenderer.on(IPC.DESIGN_CHANGED, (_, { dir, removed = [] } = {}) => {
     const pid = api.getActiveId();
     if (!pid || dirOfProject(pid) !== dir) return;
-    for (const c of removed) { const id = designId(pid, c); if (openIds().includes(id)) dropDesign(id); }
-    // One the agent started gets a tab of its own; a pile of them (a git checkout) doesn't.
-    const fresh = added.length <= 2 ? added.filter(c => !openIds().includes(designId(pid, c))) : [];
-    if (fresh.length) {
-      const list = (await askDesigns('list')).canvases || [];
-      if (pid !== api.getActiveId()) return;
-      for (const c of fresh) { const hit = list.find(x => x.id === c); if (hit) { addTab(designId(pid, c)); titles[designId(pid, c)] = hit.title; } }
-      saveTitles();
-    }
-    for (const c of canvases) {
-      const id = designId(pid, c);
-      if (id !== design && openIds().includes(id) && !(leftAt.id === id && Date.now() - leftAt.t < 3000)) unseen.add(id);   // not your own last edit
-    }
-    render();
+    if (design && design.pid === pid && removed.includes(design.canvas)) lost(pid, design.canvas);
+    look(pid);
   });
+  // Only the active project's folder is watched. The others are read when a chat there stops
+  // working, and now and then while it works.
+  const working = new Set();
+  function lookAtWorkers(tick) {
+    for (const pid of openIds()) {
+      const busy = api.sessionsOf(pid).some(s => s.status === 'thinking');
+      if (pid !== api.getActiveId() && (busy ? tick : working.has(pid))) look(pid);
+      if (busy) working.add(pid); else working.delete(pid);
+    }
+  }
+  sessionEvents.subscribe(() => lookAtWorkers(false));
+  setInterval(() => lookAtWorkers(true), 20000);
+
+  function addTab(id) {   // new tabs land right after the one you're on, like a browser
+    const ids = openIds();
+    if (ids.includes(id)) return;
+    const prev = ids.indexOf(lastActive);
+    ids.splice(prev >= 0 ? prev + 1 : ids.length, 0, id);
+    writeOpen(ids);
+  }
 
   // ── render ──────────────────────────────────────────────────────
   function render() {
     if (renaming) return;   // not while you're typing a name
     const ids = openIds();
     const byId = new Map(api.loadProjects().map(p => [p.id, p]));
-    const active = shownId();
+    const active = api.getActiveId();
     strip.innerHTML = '';
     ids.forEach(id => {
-      if (parseDesign(id)) { strip.appendChild(designTab(id, byId.get(ownerOf(id)), active)); return; }
       const p = byId.get(id);
       if (!p) return;
       const state = sessionEvents.rollup(api.sessionsOf(id));
@@ -190,9 +241,8 @@ function init(api) {
       tab.setAttribute('aria-selected', id === active ? 'true' : 'false');
       tab.innerHTML =
         '<span class="vt-blob"></span>' +
-        '<span class="pt-dot"></span>' +
-        '<span class="pt-name"></span>' +
-        (serversUp.has(id) ? '<span class="pt-srv" title="Servers running"></span>' : '') +
+        '<span class="pt-page"><span class="pt-dot"></span><span class="pt-name"></span>' +
+        (serversUp.has(id) ? '<span class="pt-srv" title="Servers running"></span>' : '') + '</span>' +
         '<button class="pt-close" type="button" title="Close tab (pauses its servers)">' + ICON_CLOSE + '</button>';
       tab.querySelector('.pt-name').textContent = p.name;
       const bits = [p.rootDir];
@@ -200,10 +250,13 @@ function init(api) {
       if (STATE_LABEL[state]) bits.push(STATE_LABEL[state]);
       if (serversUp.has(id)) bits.push('Servers running');
       tab.title = bits.join('\n');
+      if (hasCanvas(id)) addCanvasHalf(tab, id, p, id === active);
       tab.addEventListener('click', (e) => {
-        if (e.target.closest('.pt-close')) return;
-        if (id !== api.getActiveId()) api.activate(id);
-        api.tabClicked?.();   // Loops / Storybook open → back to the Browser
+        if (renaming || e.target.closest('.pt-close')) return;
+        if (e.target.closest('.pt-more')) { canvasMenu(e.target.closest('.pt-canvas')); return; }
+        const c = e.target.closest('.pt-canvas') && targetOf(id);
+        if (!c) showPage(id);
+        else if (!isShown(id, c.id)) showCanvas(id, c.id);
       });
       tab.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); close(id); } });   // middle-click
       tab.querySelector('.pt-close').addEventListener('click', (e) => { e.stopPropagation(); close(id); });
@@ -214,25 +267,32 @@ function init(api) {
     if (act) act.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
-  function designTab(id, p, active) {
-    const d = parseDesign(id), name = titles[id] || d.canvas.replace(/[-_]+/g, ' ');
-    const state = window.__design?.pending(p.rootDir, d.canvas) ? 'working' : unseen.has(id) ? 'done' : 'idle';
-    const tab = document.createElement('div');
-    tab.className = 'project-tab design' + (id === active ? ' active' : '');
-    tab.dataset.id = id; tab.dataset.state = state;
-    tab.draggable = true;
-    tab.setAttribute('role', 'tab');
-    tab.setAttribute('aria-selected', id === active ? 'true' : 'false');
-    tab.innerHTML = '<span class="vt-blob"></span><span class="pt-icon">' + ICON_DESIGN + '</span><span class="pt-dot"></span><span class="pt-name"></span>'
-      + '<button class="pt-close" type="button" title="Close tab (the design stays in the project)">' + ICON_CLOSE + '</button>';
-    tab.querySelector('.pt-name').textContent = name;
-    tab.title = [name, 'Design in ' + p.name, state === 'working' ? 'Claude is drawing' : state === 'done' ? 'Changed — not seen yet' : ''].filter(Boolean).join('\n');
-    tab.addEventListener('click', (e) => { if (!renaming && !e.target.closest('.pt-close')) select(id); });
-    tab.addEventListener('dblclick', (e) => { if (!renaming && !e.target.closest('.pt-close')) rename(id); });
-    tab.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); close(id); } });
-    tab.querySelector('.pt-close').addEventListener('click', (e) => { e.stopPropagation(); close(id); });
-    wireDrag(tab);
-    return tab;
+  const tabOf = (pid) => strip.querySelector(`.project-tab[data-id="${CSS.escape(pid)}"]`);
+
+  // The canvas half: its icon, and on the tab you're on a name (the canvas's own once there are
+  // several) and a way to the others.
+  function addCanvasHalf(tab, pid, p, isActive) {
+    const list = canvasesOf(pid), c = targetOf(pid), k = of(pid);
+    const drawing = list.some(x => window.__design?.pending(p.rootDir, x.id));
+    const state = drawing ? 'working' : k.fresh.length ? 'done' : 'idle';
+    const here = !!design && design.pid === pid;
+    const half = document.createElement('span');
+    half.className = 'pt-canvas';
+    half.dataset.state = state;
+    half.innerHTML = '<span class="pt-icon">' + ICON_DESIGN + '</span>'
+      + (isActive ? '<span class="pt-canvas-name"></span>' : '') + '<span class="pt-dot"></span>'
+      + (isActive && list.length > 1 ? '<span class="pt-more" title="All canvases">' + ICON_MORE + '</span>' : '');
+    if (isActive) half.querySelector('.pt-canvas-name').textContent = list.length > 1 ? c.title : 'Canvas';
+    half.title = [c.title, list.length > 1 ? `${list.length} canvases in ${p.name}` : `Canvas in ${p.name}`,
+      drawing ? 'Claude is drawing' : k.fresh.length ? 'New designs — not seen yet' : ''].filter(Boolean).join('\n');
+    half.addEventListener('dblclick', () => { if (!renaming && here) rename(pid); });
+    tab.classList.add('has-canvas');
+    tab.classList.toggle('on-canvas', here);
+    tab.querySelector('.pt-page').after(half);
+  }
+  function canvasMenu(anchor) {   // native, for the active project: the list, a new one, rename
+    const pid = api.getActiveId(), r = anchor.getBoundingClientRect(), k = of(pid);
+    ipcRenderer.send(IPC.SHOW_DESIGN_ADD_MENU, { x: r.left, y: r.bottom + 2, designs: canvasesOf(pid).map(c => ({ id: c.id, title: c.title, on: isShown(pid, c.id), fresh: k.fresh.includes(c.id) })) });
   }
 
   // ── drag to reorder ─────────────────────────────────────────────
@@ -267,15 +327,14 @@ function init(api) {
   function opened(id) {
     if (!id) return;
     addTab(id);
-    if (design && ownerOf(design) !== id) api.tabClicked?.();   // another project: off this one's canvas
-    if (!design) lastActive = id;
+    if (design && design.pid !== id) api.tabClicked?.();   // another project: off this one's canvas
+    lastActive = id;
     render();
+    look(id);
   }
   let lastActive = api.getActiveId();
 
   async function close(id) {
-    if (parseDesign(id)) { dropDesign(id); return; }
-    for (const x of openIds()) if (parseDesign(x) && ownerOf(x) === id) dropDesign(x);   // its designs go with it
     const ids = openIds();
     const i = ids.indexOf(id);
     if (i < 0) return;
@@ -299,23 +358,26 @@ function init(api) {
 
   // The project was removed from the registry: drop its tab without touching servers.
   function forget(id) {
-    writeOpen(openIds().filter(x => ownerOf(x) !== id));
-    saveTitles();
+    writeOpen(openIds().filter(x => x !== id));
+    delete known[id]; saveKnown();
     render();
   }
 
   // ── keyboard ────────────────────────────────────────────────────
-  // Ctrl/Cmd+1…8 → that tab; 9 → the last tab (browser convention).
+  // Ctrl/Cmd+1…8 → that tab; 9 → the last tab (browser convention). On it already: its other half.
   function goTo(n) {
     const ids = openIds();
     if (!ids.length) return;
     const id = n === 9 ? ids[ids.length - 1] : ids[n - 1];
-    if (id && id !== shownId()) select(id);
+    if (!id) return;
+    if (id !== api.getActiveId()) select(id);
+    else if (design) showPage(id);
+    else if (hasCanvas(id)) showCanvas(id, targetOf(id).id);
   }
   function cycle(dir) {
     const ids = openIds();
     if (ids.length < 2) return;
-    const i = ids.indexOf(shownId());
+    const i = ids.indexOf(api.getActiveId());
     select(ids[(i + dir + ids.length) % ids.length]);
   }
 
@@ -331,28 +393,28 @@ function init(api) {
   });
   document.getElementById('btn-new-design')?.addEventListener('click', async (e) => {
     e.stopPropagation();
-    const pid = api.getActiveId(), r = e.currentTarget.getBoundingClientRect();
-    const open = new Set(openIds());
-    const list = pid ? ((await askDesigns('list')).canvases || []).filter(c => !open.has(designId(pid, c.id))) : [];
-    if (!list.length) { newDesign(); return; }   // nothing to reopen: straight to a new one
-    ipcRenderer.send(IPC.SHOW_DESIGN_ADD_MENU, { x: r.left, y: r.bottom + 2, designs: list.map(c => ({ id: c.id, title: c.title })) });
+    const btn = e.currentTarget, pid = api.getActiveId();
+    if (pid) await look(pid);
+    if (!pid || !canvasesOf(pid).length) { newDesign(); return; }   // nothing to open: straight to a new one
+    canvasMenu(btn);
   });
   strip.addEventListener('contextmenu', (e) => {
     const tab = e.target.closest('.project-tab');
     if (!tab) return;
     e.preventDefault();
-    ipcRenderer.send(IPC.SHOW_PROJECT_TAB_MENU, { x: e.clientX, y: e.clientY, id: tab.dataset.id, design: !!parseDesign(tab.dataset.id), others: openIds().length > 1 });
+    ipcRenderer.send(IPC.SHOW_PROJECT_TAB_MENU, { x: e.clientX, y: e.clientY, id: tab.dataset.id, canvas: hasCanvas(tab.dataset.id), others: openIds().length > 1 });
   });
   ipcRenderer.on(IPC.PROJECT_TAB_ACTION, (_, a = {}) => {
     if (a.type === 'create') api.newProject();
     else if (a.type === 'reopen' && a.id) api.activate(a.id);
     else if (a.type === 'design-create') newDesign();
-    else if (a.type === 'design-open' && a.id) showDesign(designId(api.getActiveId(), a.id));
+    else if (a.type === 'design-open' && a.id) showCanvas(api.getActiveId(), a.id);
     else if (a.type === 'design-rename' && a.id) rename(a.id);
+    else if (a.type === 'design-hide' && a.id) hideCanvas(a.id);
     else if (a.type === 'close' && a.id) close(a.id);
     else if (a.type === 'close-others' && a.id) {
       select(a.id);
-      openIds().filter(x => x !== a.id && x !== ownerOf(a.id)).forEach(x => close(x));   // a design keeps its project
+      openIds().filter(x => x !== a.id).forEach(x => close(x));
     }
     else if (a.type === 'mission-control') api.openMissionControl();
   });
@@ -392,10 +454,11 @@ function init(api) {
   sessionEvents.subscribe(render);
   render();
   pollServers();
+  setTimeout(() => openIds().forEach(look), 2500);   // the tabs' canvases, once starting up has settled
 
   return {
     opened, close, forget, goTo, cycle, render, refreshServers: pollServers, viewChanged,
-    designTitled(canvas, title) { titles[designId(api.getActiveId(), canvas)] = title; saveTitles(); render(); },
+    designTitled(canvas, title) { titled(api.getActiveId(), canvas, title); },
   };
 }
 
