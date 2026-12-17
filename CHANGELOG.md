@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.34.0] - 2026-12-17
+
 ### Added
 - **Voice mode comes with you into the page tools.** With voice mode on, opening Box select, Move, Screenshot or any other tool puts it at the bottom of the tool's column. What you say is written into the tool's instruction, beside its selection chips, and Send, the ring, Enter or the headset button sends the tool. Anything you'd said before opening the tool comes along, and goes back to the chat if you cancel. Each tool's bar has a voice button too, to turn it on or off there.
 - **Drawing tools on the design canvas.** A bar at the bottom has Move, Frame, Text, Rectangle, Ellipse, Line, Hand and Image (V, F, T, R, O, L, H, I). Draw a frame on empty canvas for a new artboard, or inside an artboard for a container, then set its contents to line up across or down by themselves. Draw into a design Claude made and the piece joins its layout, with a line showing where; hold Ctrl to place it freely.
