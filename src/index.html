@@ -1065,15 +1065,16 @@
           <button id="ds-layers-btn" type="button" class="ds-btn ds-needs-project" aria-pressed="false" title="Show what the artboard is made of">Layers</button>
           <button id="ds-comps-btn" type="button" class="ds-btn ds-needs-project" aria-pressed="false" title="Place components from this project’s Storybook">Components</button>
           <button id="ds-add-page" type="button" class="ds-btn ds-needs-project" title="Copy the page that’s open in the Browser onto the canvas, at the size picked below">Bring in page</button>
-          <button id="ds-add-svg" type="button" class="ds-btn ds-needs-project" title="Place SVGs or images (or drop or paste them on the canvas)">Add SVG</button>
           <input id="ds-file" type="file" accept=".svg,image/*" multiple hidden/>
           <span class="ds-spacer"></span>
           <div id="ds-sel" class="ds-group" hidden>
             <span id="ds-sel-name"></span>
-            <button id="ds-build" type="button" class="ds-btn" aria-pressed="false" title="Have Claude build this in the project’s real code">Build this</button>
+            <button id="ds-build" type="button" class="ds-btn" title="Have Claude build this whole design in the project’s real code, right away&#10;Your notes go with it, and anything you’ve typed below">Build this</button>
+            <button id="ds-build-part" type="button" class="ds-btn" title="Build only the piece that’s selected, not the whole design">Build part</button>
+            <button id="ds-redraw" type="button" class="ds-btn" title="Have Claude draw a new version beside this one, right away&#10;It follows your notes, and anything you’ve typed below">Redraw</button>
             <button id="ds-export" type="button" class="ds-btn" aria-haspopup="menu" title="Save or copy this: PNG, SVG, PDF, HTML, or to paste in Figma (Ctrl+Shift+E)">Export</button>
-            <button id="ds-dup" type="button" class="ds-btn" title="Duplicate (Ctrl+D)">Duplicate</button>
-            <button id="ds-del" type="button" class="ds-btn" title="Delete (Del)">Delete</button>
+            <button id="ds-dup" type="button" class="ds-btn ds-icon" title="Duplicate (Ctrl+D)" aria-label="Duplicate"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="8.5" height="8.5" rx="1.5"/><path d="M11.5 6.5V4.5A1.5 1.5 0 0 0 10 3H4.5A1.5 1.5 0 0 0 3 4.5V10a1.5 1.5 0 0 0 1.5 1.5h2"/></svg></button>
+            <button id="ds-del" type="button" class="ds-btn ds-icon" title="Delete (Del)" aria-label="Delete"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5h11M7 5V3.5h4V5M5 5l.6 9.5h6.8L13 5M7.75 7.75v4M10.25 7.75v4"/></svg></button>
           </div>
           <div class="ds-group">
             <button id="ds-zoom-out" type="button" class="ds-btn" title="Zoom out (−)" aria-label="Zoom out">−</button>
@@ -1086,11 +1087,14 @@
           <div id="ds-world">
             <div id="ds-hover" hidden></div>
             <div id="ds-item" hidden><div class="ds-grip e" data-grip="e"></div><div class="ds-grip s" data-grip="s"></div><div class="ds-grip" data-grip="es"></div></div>
+            <div id="ds-notes"></div>
             <div id="ds-guides"></div>
+            <div id="ds-draw" hidden><span></span></div>
           </div>
           <div id="ds-layers" class="ds-dock" role="tree" aria-label="Layers" hidden></div>
           <div id="ds-comps" class="ds-dock" aria-label="Components" hidden></div>
           <div id="ds-props" class="ds-dock" aria-label="Properties" hidden></div>
+          <div id="ds-tools" role="toolbar" aria-label="Drawing tools"><button id="ds-add-svg" type="button" class="ds-tool ds-needs-project" title="Image or SVG (I)&#10;Or drop or paste one on the canvas" aria-label="Image or SVG"><svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="13" height="11" rx="1.5"/><circle cx="6.5" cy="7.25" r="1.1"/><path d="M3 13l3.75-3.5 2.5 2.25 2.75-3 3.25 3.5"/></svg></button></div>
           <div id="ds-empty"><div id="ds-empty-title"></div><div id="ds-empty-text"></div></div>
         </div>
         <div id="ds-prompt">

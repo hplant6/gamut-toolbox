@@ -7172,6 +7172,7 @@ const DESIGN_OPS = {
   create: async (d, r) => ({ id: await designs.createCanvas(d, r.title) }),
   rename: async (d, r) => { await designs.renameCanvas(d, r.canvas, r.title); return {}; },
   read: async (d, r) => { const c = await designs.readCanvas(d, r.canvas, r.known || {}); return { ...c, base: require('url').pathToFileURL(c.dir + path.sep).href }; },
+  notes: async (d, r) => { await designs.saveNotes(d, r.canvas, r.notes); return {}; },
   move: async (d, r) => { await designs.moveBoards(d, r.canvas, r.moves); return {}; },
   save: async (d, r) => designs.saveBoard(d, r.canvas, r.id, String(r.html), r.stamp),
   add: async (d, r) => ({ id: await designs.addBoard(d, r.canvas, { name: r.name, html: String(r.html), at: r.at }) }),
@@ -7187,7 +7188,7 @@ const DESIGN_OPS = {
       targets.push({ id, w: t.w, h: t.h });
       await designs.moveBoards(d, r.canvas, { [id]: { x: t.x, y: t.y } });
     }
-    return { targets, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit: r.edit || [], part: r.part || null }) };
+    return { targets, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit: r.edit || [], part: r.part || null, redraw: r.redraw || null, remarks: r.remarks || [] }) };
   },
   capture: async (d, r) => captureToCanvas(d, r),
   tokens: async (d) => designTokens(d).then(({ tokens, fonts }) => ({ tokens, fonts: fonts.map(f => f.family) })),
@@ -7219,7 +7220,7 @@ const DESIGN_OPS = {
       boards.push({ name: String(b.name), file, w: Math.round(b.w), h: Math.round(b.h), source: designs.sourceOf(html), parts: designs.componentsOf(html), image: await pictureOfBoard(file, b, `${r.canvas}-${b.id}`).catch((e) => { console.warn('[design] picture', e.message); return ''; }) });
     }
     const parts = [...new Set(boards.flatMap(b => b.parts))];
-    return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ components: parts,  ask: String(r.ask || ''), boards, part: r.part || null, agentPath }) };
+    return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ components: parts,  ask: String(r.ask || ''), boards, part: r.part || null, remarks: r.remarks || [], agentPath }) };
   },
   // Export (src/design/export.js): its menu, where to save, the saving, and copying.
   exportMenu: (d, { x, y, count, part }) => new Promise((done) => {

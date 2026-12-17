@@ -25,6 +25,7 @@ button.ds-btn {
 }
 button.ds-btn:hover:not(:disabled) { color: var(--spec-text); border-color: var(--accent-border); background: var(--spec-input-bg); }
 button.ds-btn:disabled { opacity: 0.45; cursor: default; }
+button.ds-icon { display: inline-flex; align-items: center; justify-content: center; padding: 0 7px; }
 button.ds-btn.busy { color: var(--spec-accent); cursor: progress; }
 #ds-del:hover { color: var(--danger) !important; border-color: var(--danger) !important; }
 #ds-zoom { min-width: 50px; font-variant-numeric: tabular-nums; }
@@ -87,6 +88,48 @@ button.ds-ghost-x { position: absolute; right: 0; top: 0; width: 22px; min-width
 button.ds-ghost-x:hover { color: var(--spec-text); background: transparent; }
 @keyframes ds-wait { 50% { opacity: 0.4; } }
 @media (prefers-reduced-motion: reduce) { .ds-ghost-text { animation: none; } }
+
+/* ── Drawing ── */
+#ds-tools {
+  position: absolute; left: 50%; bottom: 14px; z-index: 5; transform: translateX(-50%);
+  display: flex; gap: 2px; padding: 4px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); cursor: default;
+}
+button.ds-tool { width: 32px; min-width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; border-radius: 7px; color: var(--spec-text-dim); cursor: pointer; transition: color 0.12s, background 0.12s; }
+button.ds-tool:hover:not(:disabled) { color: var(--spec-text); background: var(--btn-hover); }
+button.ds-tool.active, button.ds-tool.active:hover { color: #fff; background: var(--spec-accent); }
+button.ds-tool:disabled { opacity: 0.4; cursor: default; }
+#ds-add-svg, .ds-tool[data-tool="note"], .ds-tool[data-tool="hand"] { margin-left: 7px; position: relative; }
+#ds-add-svg::before, .ds-tool[data-tool="note"]::before, .ds-tool[data-tool="hand"]::before { content: ''; position: absolute; left: -5px; top: 7px; bottom: 7px; width: 1px; background: var(--border); }
+#ds-view.drawing, #ds-view.drawing #ds-world * { cursor: crosshair; }
+#ds-view.hand:not(.panning), #ds-view.hand:not(.panning) #ds-world * { cursor: grab; }
+#ds-draw { position: absolute; left: 0; top: 0; z-index: 4; pointer-events: none; outline: calc(1.5px / var(--ds-k)) solid var(--spec-selection, var(--spec-accent)); background: color-mix(in srgb, var(--spec-selection, var(--spec-accent)) 12%, transparent); }
+#ds-draw[hidden] { display: none; }
+#ds-draw.ellipse { border-radius: 50%; }
+#ds-draw span { position: absolute; left: 50%; top: 100%; transform: translateX(-50%) scale(calc(1 / var(--ds-k))); transform-origin: 50% 0; margin-top: calc(6px / var(--ds-k)); padding: 2px 6px; border-radius: 4px; background: var(--spec-selection, var(--spec-accent)); color: #fff; font: 600 10.5px/1.4 var(--font-mono); white-space: nowrap; }
+/* Where what you draw or carry will go */
+#ds-hover.into { outline: calc(2px / var(--ds-k)) dashed var(--spec-selection, var(--spec-accent)); }
+/* Notes and arrows (src/design/notes.js): one look on every theme, since they lie over any design */
+#ds-notes { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; }
+.ds-note {
+  position: absolute; left: 0; top: 0; width: 190px; box-sizing: border-box; transform-origin: 0 0; padding: 9px 11px 10px; pointer-events: auto;
+  background: #ffe58a; color: #2b2410; border-radius: 3px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 5px 14px rgba(0, 0, 0, 0.28);
+  font: 500 13px/1.4 var(--font-ui);
+}
+.ds-note-text { min-height: 1.4em; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ds-note-text[contenteditable] { user-select: text; cursor: text; }
+.ds-note-text[contenteditable]:empty::before { content: 'What should change?'; opacity: 0.5; }
+.ds-note.picked { outline: 2px solid var(--spec-selection, var(--spec-accent)); outline-offset: 1px; }
+svg.ds-arrow { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.ds-arrow .ink { stroke: #f0325c; }
+.ds-arrow .halo { stroke: #fff; opacity: 0.85; }
+.ds-arrow .hit { stroke: transparent; pointer-events: stroke; }
+.ds-arrow circle { display: none; r: calc(5px / var(--ds-k)); fill: var(--spec-black); stroke: var(--spec-selection, var(--spec-accent)); stroke-width: calc(1.5px / var(--ds-k)); pointer-events: all; cursor: move; }
+.ds-arrow.picked circle { display: block; }
+#design-panel:not(.inside) #ds-build-part, #design-panel.noted #ds-build-part, #design-panel.noted #ds-build, #design-panel.noted #ds-redraw, #design-panel.noted #ds-export, #design-panel.noted #ds-dup { display: none; }
+#ds-redraw:disabled { display: none; }
+/* A line is too thin for grips on its side */
+#ds-item.across .ds-grip.s, #ds-item.across .ds-grip[data-grip="es"], #ds-item.down .ds-grip.e, #ds-item.down .ds-grip[data-grip="es"] { display: none; }
 
 #ds-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; pointer-events: none; }
 #ds-empty[hidden] { display: none; }

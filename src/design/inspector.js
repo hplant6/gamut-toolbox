@@ -27,9 +27,9 @@ ${sec('text', 'Text', '<label class="di-row"><span class="di-l">Font</span><sele
   + selectField('fontWeight', 'Weight', FONT) + `<div class="di-grid">${numField('letterSpacing', 'Letters', 'Letter spacing')}</div>`
   + seg('textAlign', 'Align', [['left', 'Left'], ['center', 'Center'], ['right', 'Right']]) + colourField('color', 'Color'))}
 ${sec('icon', 'Icon', colourField('icon', 'Color'))}
-${sec('flow', 'Layout', seg('flexDirection', 'Direction', [['row', 'Across'], ['column', 'Down']])
-  + selectField('justifyContent', 'Along', [['flex-start', 'Start'], ['center', 'Center'], ['flex-end', 'End'], ['space-between', 'Spread out'], ['space-around', 'Spaced around'], ['space-evenly', 'Evenly']])
-  + selectField('alignItems', 'Across', [['stretch', 'Stretch'], ['flex-start', 'Start'], ['center', 'Center'], ['flex-end', 'End'], ['baseline', 'Baseline']]) + `<div class="di-grid">${numField('gap', 'Gap', 'Space between its parts')}</div>`)}
+${sec('arrange', 'Arrange', seg('arrange', 'Contents', [['none', 'Free', 'Each thing where you put it'], ['row', 'Across', 'Side by side, evenly spaced'], ['column', 'Down', 'One under another, evenly spaced']]))}
+${sec('flow', 'Spacing', selectField('justifyContent', 'Spacing', [['flex-start', 'Start'], ['center', 'Center'], ['flex-end', 'End'], ['space-between', 'Spread out'], ['space-around', 'Spaced around'], ['space-evenly', 'Evenly']])
+  + selectField('alignItems', 'Align', [['stretch', 'Stretch'], ['flex-start', 'Start'], ['center', 'Center'], ['flex-end', 'End'], ['baseline', 'Baseline']]) + `<div class="di-grid">${numField('gap', 'Gap', 'Space between its parts')}</div>`)}
 ${sec('space', 'Padding', `<div class="di-grid">${numField('paddingTop', 'T', 'Top padding')}${numField('paddingRight', 'R', 'Right padding')}${numField('paddingBottom', 'B', 'Bottom padding')}${numField('paddingLeft', 'L', 'Left padding')}</div>`)}
 ${sec('margin', 'Margin', `<div class="di-grid">${numField('marginTop', 'T', 'Top margin')}${numField('marginRight', 'R', 'Right margin')}${numField('marginBottom', 'B', 'Bottom margin')}${numField('marginLeft', 'L', 'Left margin')}</div>`)}
 ${sec('look', 'Look', colourField('backgroundColor', 'Fill') + `<div class="di-grid">${numField('borderRadius', 'Round', 'Corner radius')}${numField('opacity', 'Opacity', 'Opacity, in percent')}</div>`)}
@@ -48,7 +48,7 @@ const tidy = (n) => String(Math.round(n * 100) / 100);
 // commit is true. board: { resize(w, h) } for an artboard itself. picker: Gamut's colour picker.
 // tokens: { list() → the tokens for this artboard, open(button, list, current, cb), fonts() → families
 // the project has files for, useFont(family) → puts one on the artboard }. component: { info(el), swap(id) }.
-function create(root, { edit, free, resize, up, picker, done, tokens, component }) {
+function create(root, { edit, free, arrange, resize, up, picker, done, tokens, component }) {
   root.innerHTML = HTML;
   const $ = (s) => root.querySelector(s), $$ = (s) => [...root.querySelectorAll(s)];
   let el = null, whole = false;   // whole: the artboard, whose element is its <body>
@@ -113,7 +113,7 @@ function create(root, { edit, free, resize, up, picker, done, tokens, component 
     v.free = N.isFree(el) ? 'yes' : 'no';
     v.fontWeight = String(Math.round(N.num(s.fontWeight) / 100) * 100 || 400);
     v.textAlign = { start: 'left', end: 'right', justify: 'left' }[s.textAlign] || s.textAlign;
-    v.flexDirection = s.flexDirection.replace('-reverse', '');
+    v.arrange = /flex/.test(s.display) ? s.flexDirection.replace('-reverse', '') : /grid/.test(s.display) ? '' : 'none';
     v.justifyContent = { normal: 'flex-start', start: 'flex-start', left: 'flex-start', end: 'flex-end', right: 'flex-end' }[s.justifyContent] || s.justifyContent;
     v.alignItems = { normal: 'stretch', start: 'flex-start', end: 'flex-end' }[s.alignItems] || s.alignItems;
     return v;
@@ -121,7 +121,7 @@ function create(root, { edit, free, resize, up, picker, done, tokens, component 
   function fill() {
     root.hidden = !el;
     if (!el) return;
-    const s = N.styleOf(el), v = values(), icon = !!N.svgOf(el), pic = N.isItem(el) || /^(img|video|svg)$/.test(el.localName);
+    const s = N.styleOf(el), v = values(), icon = !!N.svgOf(el), pic = /^(rect|ellipse|line)$/.test(N.shapeOf(el)) || N.isItem(el) || /^(img|video|svg)$/.test(el.localName);
     if (whole) { v.w = tidy(whole.w); v.h = tidy(whole.h); }
     const all = tokens.list(), comp = !whole && N.isComponent(el) ? component.info(el) : null;
     bound = boundTokens(all);
@@ -129,7 +129,7 @@ function create(root, { edit, free, resize, up, picker, done, tokens, component 
     shown = v;
     $('.di-name').textContent = whole ? whole.name : N.labelOf(el);
     $('.di-up').hidden = !!whole;
-    const on = { size: true, place: !whole, text: !pic && !whole && !comp, icon: icon && !comp, flow: /flex/.test(s.display) && !comp, space: !pic && !comp, margin: !whole && v.free === 'no', look: !comp, border: !whole && !comp, component: !!comp };
+    const on = { size: true, place: !whole, text: !pic && !whole && !comp, icon: icon && !comp, arrange: !comp && (N.holds(el) || /flex/.test(s.display)), flow: /flex/.test(s.display) && !comp, space: !pic && !comp, margin: !whole && v.free === 'no', look: !comp, border: !whole && !comp, component: !!comp };
     for (const n of $$('[data-sec]')) n.hidden = !on[n.dataset.sec];
     $('[data-free]').hidden = v.free !== 'yes';
     for (const i of $$('[data-n], [data-c]')) if (i !== document.activeElement || i.dataset.was === i.value) { i.value = v[i.dataset.c + 'Text'] || v[i.dataset.n || i.dataset.c]; i.dataset.was = i.value; if (i.dataset.c) i.placeholder = 'None'; }
@@ -197,6 +197,7 @@ function create(root, { edit, free, resize, up, picker, done, tokens, component 
   });
   root.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b || !el) return;
+    if (e.detail && (b.dataset.g || b.classList.contains('di-up'))) done();   // clicked, not pressed: the canvas's keys work again
     if (b.classList.contains('di-up')) up();
     else if (b.dataset.tk) {
       e.preventDefault();
@@ -204,6 +205,7 @@ function create(root, { edit, free, resize, up, picker, done, tokens, component 
       tokens.open(b, tokens.list().filter(t => t.kind === KIND[k]), bound[k] ? bound[k].name : '', (t) => { if (el !== forEl) return; if (KIND[k] === 'color') setColour(k, t.css, true); else edit(css(k, t.css), { commit: true }); });
     }
     else if (b.dataset.g === 'free') { if (b.dataset.v !== shown.free) free(b.dataset.v === 'yes'); }
+    else if (b.dataset.g === 'arrange') { if (b.dataset.v !== shown.arrange) arrange(b.dataset.v); }
     else if (b.dataset.g) edit(css(b.dataset.g, b.dataset.v), { commit: true });
     else if (b.dataset.sw && picker()) {
       const k = b.dataset.sw, forEl = el; let t = 0;

@@ -70,7 +70,7 @@ function componentsOf(html) {
 async function readLayout(dir) {
   try {
     const raw = JSON.parse(await fsp.readFile(path.join(dir, 'canvas.json'), 'utf8'));
-    return { title: String(raw.title || ''), boards: raw.boards && typeof raw.boards === 'object' ? raw.boards : {} };
+    return { title: String(raw.title || ''), boards: raw.boards && typeof raw.boards === 'object' ? raw.boards : {}, ...(Array.isArray(raw.notes) && raw.notes.length ? { notes: raw.notes } : {}) };
   } catch (_) { return { title: '', boards: {} }; }
 }
 // One writer at a time per canvas, each starting from what's on disk now.
@@ -112,6 +112,8 @@ async function createCanvas(projectDir, title) {
     return id;
   }
 }
+// The user's notes and arrows over the artboards (src/design/notes.js).
+const saveNotes = (projectDir, canvas, notes) => editLayout(dirOf(projectDir, canvas), (l) => { l.notes = (Array.isArray(notes) ? notes : []).slice(0, 500); });
 const renameCanvas = (projectDir, canvas, title) => editLayout(dirOf(projectDir, canvas), (l) => { l.title = String(title || '').trim() || l.title; });
 
 // Artboards the layout doesn't know yet (an agent just wrote them) go in a new row under the
@@ -151,7 +153,7 @@ async function readCanvas(projectDir, canvas, known = {}) {
     placeNew(boards, fresh);
     await editLayout(dir, (l) => { for (const b of fresh) if (!l.boards[b.id]) l.boards[b.id] = { x: b.x, y: b.y }; });
   }
-  return { id: canvas, title: layout.title || canvas.replace(/[-_]+/g, ' '), dir, boards };
+  return { id: canvas, title: layout.title || canvas.replace(/[-_]+/g, ' '), dir, boards, notes: layout.notes || [] };
 }
 
 // { id: { x, y, w?, h? } } — w/h only once you've resized it by hand (they win over the HTML's).
@@ -237,15 +239,27 @@ function agentLines(projectDir, shellPath = (p) => p) {
     '',
     `\`${path.join(dir, '<canvas>', '<artboard>.html')}\`${sh !== dir ? ` (\`${sh}/<canvas>/<artboard>.html\` from a shell)` : ''}`,
     '',
-    'It appears as soon as the file is written; changing a design means editing its file. Add to the canvas the work belongs to, or make a new folder for a new subject. Make variations differ in idea, not just colour.',
+    'It appears as soon as the file is written; changing a design means editing its file. Add to the canvas the work belongs to, or make a new folder for a new subject. Make variations differ in idea, not just colour. Elements marked `data-gamut-shape` were drawn by the user by hand: keep what they say about size and place, and when asked to finish the design, turn them into the real thing. The user can pin notes and arrows over a design; they\'re in the canvas\'s `canvas.json` under `notes` (`board` is the artboard; an arrow points from x1, y1 to x2, y2). Read them when the user mentions their notes.',
     '',
     ...RULES.map(r => '- ' + r),
   ];
 }
 
+// The user's notes on the artboards, as lines for the agent (remarks() in src/design/notes.js).
+function remarkLines(remarks, many) {
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').replace(/`/g, '').trim();
+  const at = (p) => `${p.label ? `"${clean(p.label)}" (\`${String(p.selector).replace(/`/g, '')}\`, ` : '('}${p.x}, ${p.y} on the artboard${many ? ` \`${p.board}\`` : ''})`;
+  return remarks.map((r, i) => {
+    const says = r.text ? `"${r.text.trim().replace(/\s*\n\s*/g, ' / ')}"` : '';
+    if (!says) return `${i + 1}. An arrow with no note, from ${at(r.from)} to ${at(r.at[0])}`;
+    return `${i + 1}. ${says}${r.at.length ? (r.at[0].near ? `, placed over ${at(r.at[0])}` : `, pointing at ${r.at.map(at).join(' and ')}`) : ''}`;
+  });
+}
+
 // The message behind the canvas's prompt bar. `targets`: new artboards to make ({ id, w, h });
-// `edit`: artboards to change ({ id, name }); `part`: only this element of it ({ label, selector, html }).
-function composePrompt({ dir, ask, targets = [], edit = [], part = null, agentPath = (p) => p }) {
+// `edit`: artboards to change ({ id, name }); `part`: only this element of it ({ label, selector, html });
+// `redraw`: the new artboard is another version of this one ({ id, name, title }); `remarks`: the user's notes on them.
+function composePrompt({ dir, ask, targets = [], edit = [], part = null, redraw = null, remarks = [], agentPath = (p) => p }) {
   const list = (a) => a.map(t => `- \`${agentPath(path.join(dir, t.id + '.html'))}\`${t.w ? ` (${t.w}×${t.h})` : ` ("${t.name}")`}`).join('\n');
   const lines = [];
   if (edit.length && part) {
@@ -254,17 +268,23 @@ function composePrompt({ dir, ask, targets = [], edit = [], part = null, agentPa
       '', 'Edit the file in place. Change that element and what\'s inside it, and nothing else on the artboard: if a style rule is shared with other elements, don\'t edit it, give this one its own.');
   } else if (edit.length) {
     lines.push(`Change ${edit.length === 1 ? 'this artboard' : 'these artboards'} on the Gamut design canvas. Edit the file${edit.length === 1 ? '' : 's'} in place, and leave everything the request doesn't touch as it is:`, list(edit));
+  } else if (redraw) {
+    lines.push('Draw a new version of this artboard on the Gamut design canvas:', list([redraw]), '', 'Write it as a new file, and leave the first one as it is so they can be compared:', list(targets), '', `Title it "${redraw.title}".`, '',
+      remarks.length || ask.trim() ? 'Start from the first one. Do what\'s asked, carry it through wherever else it applies, and keep everything it doesn\'t touch. Where a note is a question or leaves room, choose, and say what you chose.'
+        : 'Same purpose, same content and the same design system, but solve the layout in a clearly different and better way. Say in a line what you changed and why.');
   } else {
     lines.push(targets.length === 1 ? 'Design this on the Gamut design canvas, as one artboard:' : `Design this on the Gamut design canvas, as ${targets.length} artboards that take clearly different approaches (layout and idea, not just colour):`, list(targets),
       '', 'Write each file as soon as it\'s ready: the user is watching them appear.');
   }
+  if (remarks.length) lines.push('', `${redraw ? 'The user\'s notes on it, to follow' : 'The user has also pinned these notes over the design. Follow the ones this request is about'}:`, '', ...remarkLines(remarks, edit.length > 1), '', 'The notes aren\'t part of the design: don\'t draw them.');
   lines.push('', 'Rules for artboards:', ...RULES.map(r => '- ' + r), '', 'This is a mockup: don\'t change the project\'s own code. When you\'re done, reply in a sentence or two.');
-  return { text: `${ask.trim()}\n\n${lines.join('\n')}`, body: ask.trim(), detail: lines.join('\n') };
+  const body = ask.trim() || `Redraw “${redraw ? redraw.name : ''}”${remarks.length ? `, following my ${remarks.length === 1 ? 'note' : `${remarks.length} notes`}` : ''}.`;
+  return { text: `${body}\n\n${lines.join('\n')}`, body, detail: lines.join('\n') };
 }
 
 // The message behind Build this: a mockup into the project's real code.
 // boards: [{ name, file, w, h, image, source }]; `part`: just this element of the one board.
-function composeBuild({ ask, boards, part = null, components = [], agentPath = (p) => p }) {
+function composeBuild({ ask, boards, part = null, components = [], remarks = [], agentPath = (p) => p }) {
   const one = boards.length === 1, src = [...new Set(boards.map(b => b.source).filter(Boolean))];
   const it = part ? `"${part.label}"` : one ? 'this design' : 'these designs';
   const lines = [
@@ -274,6 +294,7 @@ function composeBuild({ ask, boards, part = null, components = [], agentPath = (
   if (part) lines.push('', `Only the element matching \`${part.selector}\` (inside \`<body>\`), which starts:`, '', '```html', part.html.replace(/`{3,}/g, ''), '```', '', 'The rest of the artboard is there to show where it sits.');
   else if (!one) lines.push('', 'They belong to one piece of work: screens, states or sizes of the same thing. Work out how they fit together from what they show. If they turn out to be rival versions of one screen, ask which to build.');
   if (src.length) lines.push('', `${one ? 'It' : 'Some of it'} began as a copy of ${src.map(u => `\`${u}\``).join(', ')}. Find the code behind that page and change it, rather than making a new page beside it. Parts of the copy that nobody redesigned should stay as they are in the code.`);
+  if (remarks.length) lines.push('', 'The user pinned these notes over the design. Where one asks for a change, build it that way instead of as drawn:', '', ...remarkLines(remarks, !one), '');
   lines.push('',
     '- Look at the picture and the HTML first, then at how this project builds its UI. Use its framework, components, tokens, icons and file layout. Where the design has a value the project has a token for, use the token.',
     '- The HTML is a drawing, not code to paste in: fixed sizes and one-off inline styles show the intent. Make it work at other widths, and keep to the design at this one.',
@@ -288,7 +309,7 @@ function composeBuild({ ask, boards, part = null, components = [], agentPath = (
 }
 
 module.exports = {
-  composeBuild, sourceOf, componentsOf,
+  composeBuild, saveNotes, sourceOf, componentsOf,
   SIZES, GAP, ROW_GAP, ID_RE, slug, rootOf, dirOf, boardFile, metaOf, listCanvases, createCanvas, renameCanvas, readCanvas,
   moveBoards, saveBoard, addBoard, freeBoardId, writeAssets, fingerprint, agentLines, composePrompt,
 };

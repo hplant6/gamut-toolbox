@@ -40,6 +40,29 @@ An artboard's name is its `<title>`; its size is `<meta name="artboard" content=
 - An element is found by its path from `<body>`, the same in the source and in the frame. That holds only because no script runs there.
 - Style edits go on the element itself (`style`), never into a shared rule, so one card can't change the others.
 
+## Drawing (`src/design/draw.js`)
+
+The bar at the bottom: Move V, Frame F, Text T, Rectangle R, Ellipse O, Line L, Hand H, Image I. After one
+drawing it's back to Move. Shapes are plain `<div data-gamut-shape="…">`s.
+
+- A frame on empty canvas is an artboard; inside an artboard it's a container. Anything else drawn on empty
+  canvas gets an artboard around it.
+- What you draw goes in the innermost container it fits in, outlined as you draw. If that's a flex or grid
+  layout it takes its turn at the line shown; Ctrl places it freely instead.
+- Drawn things move without being picked first, and change container when carried over a frame or out of one.
+  Not between artboards yet.
+- **Arrange** in the properties makes a container's contents Free, Across or Down (flex with a gap).
+- Lines are only across or down.
+
+## Notes, arrows and Redraw (`src/design/notes.js`)
+
+Note N, Arrow A. They lie over the artboards and are kept in `canvas.json` under `notes`, never in an artboard's
+HTML, so they aren't exported or built. They move with their artboard and go with it. An arrow begun on a note
+belongs to it.
+
+**Redraw** asks for a new version beside the artboard, in one press. Redraw, Build this and Change all send the
+notes on it, each with the element its arrow points at (the smallest one at or just past the tip).
+
 ## Editing by hand
 
 Click picks, double-click types, Esc goes up a level, Enter goes in. Dragging a picked element reorders
@@ -48,7 +71,8 @@ reorder. Ctrl+Z, Ctrl+Shift+Z, Ctrl+D, Del.
 
 ## Build this
 
-Select artboards (or one element) and **Build this** sends them to the chat: the files, a picture of
+Select artboards and **Build this** sends them to the chat in one press, with your notes on them and anything typed
+in the prompt bar (**Build part**: only the picked element). What goes: the files, a picture of
 each (`pictureOfBoard` in `main.js`, in the temp folder) and how to turn a drawing into this project's
 code. An artboard brought in from the Browser remembers its page (`<meta name="gamut-source">`), so the
 agent changes that page instead of adding one.

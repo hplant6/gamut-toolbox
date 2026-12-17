@@ -14,6 +14,8 @@ const { IPC } = require('../ipc-channels');
 const { SIZES, GAP, ROW_GAP } = require('./store');
 const { placeable } = require('./svg');
 const N = require('./node');
+const D = require('./draw');
+const noteLayer = require('./notes');
 const inspector = require('./inspector');
 const layersList = require('./layers');
 const tokenFiles = require('./tokens');
@@ -23,6 +25,7 @@ const exporter = require('./export');
 
 const LS = 'cathode-design';
 const MIN_K = 0.04, MAX_K = 8;
+const LINE_NEAR = 4;         // px on screen: how close to a drawn line counts as on it
 const DRAG = 4;              // px before a press is a drag
 const SNAP = 6;              // px on screen
 const TINY = 10;             // px on screen: smaller than this, a click means what it's in
@@ -46,7 +49,6 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   let ghosts = new Map();        // id → { id, x, y, w, h, el, sid }: asked for, not written yet
   const sel = new Set();
   let node = null;               // { board, path, tag, cls }: the element picked inside an artboard (src/design/node.js)
-  let building = false;          // the prompt bar is asking what to build, not what to change
   let typing = null;             // { b, el, before, end() }: text being typed over
   let dirty = null;              // { b, el }: shown changed, not saved yet
   let cam = { x: 60, y: 60, k: 0.4 };
@@ -82,7 +84,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   const zoomBy = (f) => zoomAt(cam.k * f, view.clientWidth / 2, view.clientHeight / 2);
   function fit(list = [...boards.values(), ...ghosts.values()]) {
     const left = leftDock() ? DOCK.layers : 0;
-    const W = view.clientWidth - left - DOCK.props, H = view.clientHeight;
+    const W = view.clientWidth - left - DOCK.props, H = view.clientHeight - 48;   // above the tools
     if (!list.length || !W || !H) { cam = { x: 60, y: 60, k: 0.4 }; paintCam(); return; }
     const x0 = Math.min(...list.map(b => b.x)), y0 = Math.min(...list.map(b => b.y));
     const x1 = Math.max(...list.map(b => b.x + b.w)), y1 = Math.max(...list.map(b => b.y + b.h));
@@ -114,7 +116,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       if (b.frame) b.frame.remove();
       b.frame = f; b.next = null;
       f.classList.remove('loading');
-      if (b.pick) { const el = b.pick(f.contentDocument); b.pick = null; if (el) { pick(b, el); return; } }   // just placed
+      if (b.pick) { const el = b.pick(f.contentDocument); b.pick = null; const words = b.pickType; b.pickType = false; if (el) { if (words) type(b, el); else pick(b, el); return; } }   // just placed
       if (sel.has(b.id)) { if (node && node.board === b.id && !nodeEl()) node = null; paintSelection(); }
     };
     f.addEventListener('load', show);
@@ -125,6 +127,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   function placeEl(b) {
     b.el.style.transform = `translate(${b.x}px, ${b.y}px)`;
     b.el.style.width = b.w + 'px'; b.el.style.height = b.h + 'px';
+    if (boards.get(b.id) === b) notes.paint();   // they move with it
   }
   function makeBoardEl(b) {
     const el = document.createElement('div');
@@ -144,13 +147,13 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     $('ds-sel-name').textContent = el ? `${N.labelOf(el)} in ${one.name}` : one ? `${one.name} · ${one.w} × ${one.h}` : `${sel.size} artboards`;
     // The prompt bar makes new artboards, or changes the selected ones.
     panel.classList.toggle('changing', !!sel.size);
-    if (!sel.size) building = false;
-    const buildBtn = $('ds-build');
-    buildBtn.classList.toggle('active', building); buildBtn.setAttribute('aria-pressed', building);
-    panel.classList.toggle('building', building);
-    const what = el ? `“${N.labelOf(el)}”` : one ? `“${one.name}”` : `these ${sel.size} artboards`;
-    ask.placeholder = building ? `Build ${what} in the project: where does it go, anything to know? (optional)` : el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
-    sendBtn.textContent = building ? 'Build' : sel.size ? 'Change' : 'Design';
+    const note = notes.get(notes.picked());
+    $('ds-sel-name').hidden = !!one && !note;   // the properties panel says it
+    panel.classList.toggle('noted', !!note);
+    if (note) { $('ds-sel').hidden = false; $('ds-sel-name').textContent = note.kind === 'arrow' ? 'Arrow' : 'Note'; }
+    $('ds-redraw').disabled = !one;
+    ask.placeholder = el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
+    sendBtn.textContent = sel.size ? 'Change' : 'Design';
     hover(null);
     paintNode();
     paintDocks();
@@ -171,9 +174,11 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   function paintNode(dx = 0, dy = 0) {
     const el = nodeEl(), r = el && boxOf(boards.get(node.board), el);
     if (r) { r.x += dx; r.y += dy; }
+    const line = el && N.shapeOf(el) === 'line' && r;
+    $('ds-item').classList.toggle('across', !!line && line.w >= line.h); $('ds-item').classList.toggle('down', !!line && line.w < line.h);
     putBox($('ds-item'), r);
   }
-  function hover(h) { putBox($('ds-hover'), h && h.el && h.el !== nodeEl() ? boxOf(h.b, h.el) : null); }
+  function hover(h) { $('ds-hover').classList.remove('into'); putBox($('ds-hover'), h && h.el && h.el !== nodeEl() ? boxOf(h.b, h.el) : null); }
   function guides(list, b = { x: 0, y: 0 }, cls = '') {
     $('ds-guides').innerHTML = list.map(g => `<i class="${cls}" style="left:${b.x + g.x}px;top:${b.y + g.y}px;${g.w ? `width:${g.w}px;height:calc(var(--t)/var(--ds-k))` : `height:${g.h}px;width:calc(var(--t)/var(--ds-k))`}"></i>`).join('');
   }
@@ -192,13 +197,13 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     saveDirty();
     sel.clear();
     ids.forEach(id => boards.has(id) && sel.add(id));
-    node = null;
+    node = null; notes.pick('');
     paintSelection();
   }
   function pick(b, el) {
     if (typing) typing.end();
     if (dirty && dirty.el !== el) saveDirty();
-    sel.clear(); sel.add(b.id);
+    sel.clear(); sel.add(b.id); notes.pick('');
     node = { board: b.id, path: N.pathOf(el), tag: el.localName, cls: el.getAttribute('class') || '' };
     paintSelection();
   }
@@ -210,7 +215,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     const none = !boards.size && !ghosts.size;
     $('ds-empty').hidden = !none || !canvas;
     $('ds-empty-title').textContent = 'Nothing here yet';
-    $('ds-empty-text').textContent = 'Describe what you want below and Claude draws it here. You can also bring in the page that’s open in the Browser, or drop in an SVG.';
+    $('ds-empty-text').textContent = 'Describe what you want below and Claude draws it here. You can also bring in the page that’s open in the Browser, or draw it yourself: F for a frame, T for text.';
     ask.disabled = sendBtn.disabled = !canvas;
     panel.querySelectorAll('.ds-needs-project').forEach(b => { b.disabled = !canvas; });
   }
@@ -226,11 +231,12 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   }
   async function readNow() {
     if (!dir || !canvas) return;
-    const at = dir + '|' + canvas;
+    const at = dir + '|' + canvas, rev = notesRev;
     const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'read', dir, canvas, known: Object.fromEntries([...boards.values()].map(b => [b.id, b.stamp])) });
     if (at !== dir + '|' + canvas) return;   // moved on meanwhile
     if (!r || r.error) return;   // its folder is gone: the tab closes itself
     base = r.base; title = r.title;
+    const freshNotes = rev === notesRev && !notesSaving && !drag ? r.notes : null;   // yours are newer
     const seen = new Set();
     for (const n of r.boards) {
       seen.add(n.id);
@@ -251,10 +257,12 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       if (redraw) paintFrame(b);
     }
     for (const [id, b] of boards) if (!seen.has(id)) { b.el.remove(); boards.delete(id); sel.delete(id); if (node && node.board === id) node = null; }
+    if (freshNotes) notes.set(freshNotes); else notes.paint();
     paintSelection();
     paintEmpty();
   }
   function clearCanvas() {
+    notes.clear();
     boards.forEach(b => b.el.remove()); boards.clear();
     ghosts.forEach(g => g.el.remove());   // still in `waiting`
     ghosts = new Map();
@@ -264,6 +272,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   let opening = 0;
   async function open(id) {
     if (typing) typing.end();
+    notes.stop();
     saveDirty();
     const mine = ++opening;
     if (camSave) saveCam();
@@ -317,23 +326,26 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     onPending();
   }
   let asking = false;
-  async function submit() {
+  // how: '' (what the prompt bar says: design or change), 'build' or 'redraw' (one press, words optional), or 'part': build just the element that's picked.
+  async function submit(how = '') {
     const text = ask.value.trim();
-    if ((!text && !building) || asking || !dir) return;
+    notes.stop();
+    if ((!text && !how) || asking || !dir) return;
     const s = getSession();
     if (!s || s.type !== 'acp') { toast('Open a chat first: Claude draws the designs from there.'); return; }
     asking = true;
-    if (building) {
-      const el = nodeEl(), part = el ? N.describe(el) : null, boardsToBuild = [...sel].map(id => boards.get(id)).sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, name, w, h }) => ({ id, name, w, h }));
-      sendBtn.disabled = true; sendBtn.textContent = 'Sending…';
+    if (how === 'build' || how === 'part') {
+      const btn = $(how === 'part' ? 'ds-build-part' : 'ds-build'), label = btn.textContent, el = how === 'part' ? nodeEl() : null, part = el ? N.describe(el) : null, boardsToBuild = [...sel].map(id => boards.get(id)).sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, name, w, h }) => ({ id, name, w, h }));
+      btn.disabled = true; btn.textContent = 'Sending…';
       try {
         await settled();   // what you just changed is in the file first
-        const r = await call('build', { ask: text, boards: boardsToBuild, part });
+        const r = await call('build', { ask: text, boards: boardsToBuild, part, remarks: notesOn(boardsToBuild.map(b => b.id)) });
         if (!r) return;
         if (getSession() !== s) { toast('You switched chats, so nothing was sent.'); return; }
-        building = false; ask.value = ''; growAsk();
+        ask.value = ''; growAsk();
         send(r.text, { body: r.body, detail: r.detail, label: 'Design to build' }, r.images);
-      } finally { asking = false; paintSelection(); paintEmpty(); }
+        toast('Sent to the chat to build.');
+      } finally { asking = false; btn.disabled = false; btn.textContent = label; paintSelection(); paintEmpty(); }
       return;
     }
     try {
@@ -341,15 +353,21 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       const here = dir + '|' + canvas;
       let r;
       const el = nodeEl();
-      if (dirty) await saveDirty();
-      if (sel.size) r = await call('prompt', { ask: text, part: el ? N.describe(el) : null, edit: [...sel].map(id => ({ id, name: boards.get(id).name })) });
+      if (how) await settled(); else if (dirty) await saveDirty();
+      if (how === 'redraw') {
+        const b = boards.get([...sel][0]); if (!b) return;
+        const at = { ...beside(b), w: b.w, h: b.h }, root = b.name.replace(/ v\d+$/, ''), names = new Set([...boards.values()].map(x => x.name)), ids = new Set([...boards.keys(), ...ghosts.keys()]);
+        let n = 2; while (names.has(`${root} v${n}`) || [...ids].some(id => id.endsWith(`-v${n}`) && b.id.startsWith(id.slice(0, -`-v${n}`.length)))) n++;
+        r = await call('prompt', { ask: text, redraw: { id: b.id, name: b.name, title: `${root} v${n}` }, remarks: notesOn([b.id]), targets: [{ name: `${b.id.replace(/-v\d+$/, '')} v${n}`, ...at }] });
+        if (r && here === dir + '|' + canvas) { r.targets.forEach(t => addGhost({ ...t, ...at }, s.id)); fit([b, ...ghosts.values()]); }
+      } else if (sel.size) r = await call('prompt', { ask: text, part: el ? N.describe(el) : null, edit: [...sel].map(id => ({ id, name: boards.get(id).name })), remarks: notesOn([...sel]) });
       else {
         const { w, h } = SIZES[size], at = freeRow();
         r = await call('prompt', { ask: text, targets: Array.from({ length: count }, (_, i) => ({ name: count > 1 ? `${name} ${'abc'[i]}` : name, w, h, x: at.x + i * (w + GAP), y: at.y })) });
         if (r && here === dir + '|' + canvas) { r.targets.forEach((t, i) => addGhost({ ...t, x: at.x + i * (w + GAP), y: at.y }, s.id)); paintEmpty(); fit([...ghosts.values()]); }
       }
       if (!r) return;
-      if (/^Untitled design/.test(title)) renameCanvas(text.replace(/\s+/g, ' ').replace(/^(.{20,40}?)[,.:;?!] .*$/, '$1').replace(/^(.{1,40})(?: .*)?$/, '$1').replace(/[,.:;]+$/, ''));   // named after what you asked for
+      if (text && /^Untitled design/.test(title)) renameCanvas(text.replace(/\s+/g, ' ').replace(/^(.{20,40}?)[,.:;?!] .*$/, '$1').replace(/^(.{1,40})(?: .*)?$/, '$1').replace(/[,.:;]+$/, ''));   // named after what you asked for
       ask.value = ''; growAsk();
       send(r.text, { body: r.body, detail: r.detail, label: 'Design canvas' });
     } finally { asking = false; }
@@ -367,10 +385,12 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   ask.addEventListener('input', growAsk);
   ask.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
-    else if (e.key === 'Escape') { e.preventDefault(); if (building) { building = false; paintSelection(); } view.focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); view.focus(); }
   });
-  $('ds-build').addEventListener('click', () => { building = !building; paintSelection(); if (building) ask.focus(); });
-  sendBtn.addEventListener('click', submit);
+  $('ds-build').addEventListener('click', () => submit('build'));
+  $('ds-build-part').addEventListener('click', () => submit('part'));
+  $('ds-redraw').addEventListener('click', () => submit('redraw'));
+  sendBtn.addEventListener('click', () => submit());
   function paintChoices() {
     panel.querySelectorAll('[data-ds-size]').forEach(b => { b.classList.toggle('active', b.dataset.dsSize === size); b.setAttribute('aria-pressed', b.dataset.dsSize === size); });
     panel.querySelectorAll('[data-ds-count]').forEach(b => { b.classList.toggle('active', +b.dataset.dsCount === count); b.setAttribute('aria-pressed', +b.dataset.dsCount === count); });
@@ -444,13 +464,17 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     el.onblur = () => done(true);
     el.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(true); view.focus(); } else if (e.key === 'Escape') { e.preventDefault(); done(false); view.focus(); } };
   }
+  // A free place to its right, past whatever's there or on its way.
+  function beside(b) {
+    let x = b.x + b.w + GAP;
+    for (let hit; (hit = [...boards.values(), ...ghosts.values()].find(o => x < o.x + o.w && x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y));) x = hit.x + hit.w + GAP;
+    return { x, y: b.y };
+  }
   async function duplicate() {
     const made = [];
     for (const id of [...sel]) {
       const b = boards.get(id);
-      let x = b.x + b.w + GAP;   // to its right, past whatever's there
-      for (let hit; (hit = [...boards.values()].find(o => x < o.x + o.w && x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y));) x = hit.x + hit.w + GAP;
-      const r = await call('add', { name: b.id, html: b.html, at: { x, y: b.y, w: b.w, h: b.h } });
+      const r = await call('add', { name: b.id, html: b.html, at: { ...beside(b), w: b.w, h: b.h } });
       if (r) { made.push(r.id); await refresh(); }
     }
     if (made.length) { select(made); pushUndo(async () => { for (const id of made) await call('remove', { id }); await refresh(); }); }
@@ -458,9 +482,10 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   async function removeBoards() {
     const gone = [...sel].map(id => { const { name, html, x, y, w, h } = boards.get(id); return { id, name, html, x, y, w, h }; });
     select([]);
+    const notesBack = notes.dropBoards(gone.map(b => b.id));
     for (const b of gone) await call('remove', { id: b.id });
     await refresh();
-    pushUndo(async () => { for (const b of gone) await call('add', { name: b.id, html: b.html, at: { x: b.x, y: b.y, w: b.w, h: b.h } }); await refresh(); });
+    pushUndo(async () => { for (const b of gone) await call('add', { name: b.id, html: b.html, at: { x: b.x, y: b.y, w: b.w, h: b.h } }); await refresh(); notesBack(); });
   }
   // ── Changing one element ──
   // In the source and in the frame alike, so nothing has to reload.
@@ -678,7 +703,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       b.el.classList.remove('typing'); panel.classList.remove('typing');
       const html = el.innerHTML.replace(/(<br>)+$/, '');
       if (html !== el.innerHTML) el.innerHTML = html;
-      if (html !== before) editSource(b, (h) => N.withNode(h, path, tag, (n) => { n.innerHTML = html; }), { live: () => paintSelection() });
+      if (!el.textContent.trim() && N.shapeOf(el) === 'text') { if (node && node.board === b.id) node = null; editSource(b, (h) => N.withNode(h, path, tag, (n) => n.remove()), { live: () => { el.remove(); paintSelection(); } }); }   // a text box with nothing in it
+      else if (html !== before) editSource(b, (h) => N.withNode(h, path, tag, (n) => { n.innerHTML = html; }), { live: () => paintSelection() });
       else refresh();   // anything that came in while you were typing
     };
     typing = { b, el, end };
@@ -718,8 +744,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       const pad = 48, w = Math.ceil(Math.max(160, dx - 16 + pad * 2)), h = Math.ceil(Math.max(160, Math.max(...made.map(m => m.h)) + pad * 2));
       const x0 = (w - (dx - 16)) / 2;
       const body = made.map(m => m.tag(x0 + m.dx, (h - m.h) / 2, m.w, m.h)).join('\n');
-      const safe = name0.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-      const html = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${safe}</title>\n<meta name="artboard" content="width=${w},height=${h}">\n<style>body { margin: 0; background: #fff; color: #111; }</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
+      const html = D.page(name0, w, h, body);
       const r = await call('add', { name: name0, html, at: { x: at.x - w / 2, y: at.y - h / 2 } });
       if (!r) return;
       await refresh();
@@ -778,6 +803,110 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   $('ds-add-svg').addEventListener('click', () => fileIn.click());
   fileIn.addEventListener('change', async () => { const s = await filesToSources([...fileIn.files]); fileIn.value = ''; await place(s, middle()); });
 
+  // ── Drawing ── (src/design/draw.js has the tools)
+  // Drawn in a container it goes inside it: in a layout it takes its turn (Ctrl: no), otherwise it
+  // stays where you drew it. On empty canvas a frame is an artboard, and anything else gets one.
+  let tool = 'move';
+  const bar = D.createBar($('ds-tools'), $('ds-add-svg'), (t) => { setTool(t); view.focus({ preventScroll: true }); });
+  function setTool(t) {
+    if (typing) typing.end();
+    if (t !== 'move') notes.stop();
+    tool = t; bar.show(t);
+    view.classList.toggle('drawing', !!D.TOOLS[t].draws); view.classList.toggle('hand', t === 'hand');
+    hover(null); guides([]); $('ds-draw').hidden = true;
+  }
+  const inBox = (r, o, slack = 4) => o.x >= r.left - slack && o.y >= r.top - slack && o.x + o.w <= r.right + slack && o.y + o.h <= r.bottom + slack;
+  // What a box (on the artboard) drawn from `p` goes in, and where in it.
+  function homeOf(b, p, box, free) {
+    const doc = docOf(b); if (!doc || !doc.body) return null;
+    let el = doc.elementFromPoint(p.x - b.x, p.y - b.y) || doc.body;
+    while (el !== doc.body && !(N.holds(el) && inBox(el.getBoundingClientRect(), box))) el = el.parentElement || doc.body;
+    return { el, slot: !free && N.isLayout(el) && (el !== doc.body || inBox(el.getBoundingClientRect(), box)) ? N.slotIn(el, p.x - b.x, p.y - b.y) : null };
+  }
+  function showHome(b, home) {
+    const whole = home && home.el === home.el.ownerDocument.body;
+    putBox($('ds-hover'), !home ? null : whole ? b : boxOf(b, home.el));
+    $('ds-hover').classList.add('into');
+    if (home && home.slot && home.slot.line) guides([home.slot.line], b, 'slot');
+  }
+  // Change the inside of an artboard in one edit, then pick what `find` gives.
+  function editBody(b, fn, find, then = pick) {
+    const body = docOf(b).body;
+    if (dirty) saveDirty();
+    return editSource(b, (h) => N.withNode(h, [], 'body', fn), { live() { fn(body); const el = find(body); if (el) then(b, el); else paintSelection(); } });
+  }
+  const follow = (body, path) => path.reduce((n, i) => n && n.children[i], body);
+  // ── Notes and arrows ──
+  let notesRev = 0, notesSaving = 0;
+  const notes = noteLayer.create($('ds-notes'), {
+    boards, boardAt, pushUndo: (back, again) => pushUndo(back, again), changed: () => paintSelection(),
+    async save(list) { notesRev++; notesSaving++; try { await call('notes', { notes: list }); } finally { notesSaving--; } },
+  });
+  // What the notes say about these artboards, with the element each one means: the smallest near the arrow's tip.
+  const notesOn = (ids) => notes.remarks(ids, (board, points) => {
+    const doc = docOf(boards.get(board)); if (!doc) return null;
+    const area = (el) => { const r = el.getBoundingClientRect(); return r.width * r.height; };
+    const els = points.map(p => doc.elementFromPoint(p.x, p.y)).filter(el => el && el !== doc.body && el !== doc.documentElement).map(N.pickable);
+    if (!els.length) return null;
+    const { label, selector } = N.describe(els.reduce((a, b) => (area(b) < area(a) ? b : a)));
+    return { label, selector };
+  });
+  const square = (a, p) => { const r = Math.round(Math.atan2(p.y - a.y, p.x - a.x) / (Math.PI / 4)) * Math.PI / 4, l = Math.hypot(p.x - a.x, p.y - a.y); return { x: a.x + Math.cos(r) * l, y: a.y + Math.sin(r) * l }; };   // Shift: across, down or diagonal
+  async function draw(kind, start, box, free) {   // box: on the canvas
+    const b = boardAt(start), words = kind === 'text';
+    setTool('move');
+    if (!b) return drawBoard(kind, box);
+    const home = homeOf(b, start, { ...box, x: box.x - b.x, y: box.y - b.y }, free);
+    if (!home) { toast('That artboard is still loading. Try again in a moment.'); return; }
+    const at = home.slot ? home.slot.at : home.el.children.length, path = N.pathOf(home.el), anchor = !home.slot && !N.anchors(home.el), o = N.originOf(home.el);
+    const html = D.markup(kind, { ...box, x: box.x - b.x - o.x, y: box.y - b.y - o.y }, !home.slot);
+    await editBody(b, (body) => {
+      const p = follow(body, path), t = p.ownerDocument.createElement('template');
+      t.innerHTML = html;
+      if (anchor) p.style.position = 'relative';
+      p.insertBefore(t.content.firstElementChild, p.children[at] || null);
+    }, (body) => follow(body, [...path, at]), words ? type : pick);
+  }
+  async function drawBoard(kind, box) {
+    const pad = 48, isFrame = kind === 'frame', tw = box.w || 240, th = kind === 'text' ? 24 : box.h;
+    const w = isFrame ? box.w : Math.max(160, tw + pad * 2), h = isFrame ? box.h : Math.max(160, th + pad * 2);
+    const names = new Set([...boards.values()].map(x => x.name)); let n = 1; while (names.has(`Frame ${n}`)) n++;
+    const x = isFrame ? box.x : box.x - (w - tw) / 2, y = isFrame ? box.y : box.y - (h - th) / 2;
+    const html = D.page(`Frame ${n}`, w, h, isFrame ? '' : D.markup(kind, { ...box, x: box.x - x, y: box.y - y }, true));
+    const r = await call('add', { name: `Frame ${n}`, html, at: { x, y, w: Math.max(16, w), h: Math.max(16, h) } });
+    if (!r) return;
+    await refresh();
+    const nb = boards.get(r.id);
+    if (nb && !isFrame) { nb.pickType = kind === 'text'; nb.pick = (doc) => doc.querySelector('[data-gamut-shape]'); }
+    select([r.id]);
+    pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); });
+  }
+  // Something drawn, carried over another frame, goes in that; out of its own, in what's around it.
+  function carriedTo(b, el, p, free) {
+    const doc = docOf(b); if (!N.shapeOf(el) || !doc) return null;
+    const under = doc.elementsFromPoint(p.x - b.x, p.y - b.y).filter(n => !el.contains(n));
+    if (!under.length) return null;   // off the artboard: it stays where it belongs
+    const to = under.find(n => N.shapeOf(n) === 'frame' || n === el.parentElement || n === doc.body) || doc.body;
+    if (to === el.parentElement) return null;
+    return { el: to, slot: !free && N.isLayout(to) ? N.slotIn(to, p.x - b.x, p.y - b.y, el) : null };
+  }
+  function carry(b, el, home, r) {   // r: where it was let go, on the artboard
+    const from = N.pathOf(el), to = N.pathOf(home.el), at = home.slot ? home.slot.at : home.el.children.length, anchor = !home.slot && !N.anchors(home.el), o = N.originOf(home.el);
+    const s = N.styleOf(el), size = N.shapeOf(el) === 'text' ? null : { width: s.width, height: s.height };
+    let moved = null;
+    return editBody(b, (body) => {
+      const n = follow(body, from), p = follow(body, to), ref = p.children[at] || null;
+      if (home.slot) { for (const k of ['position', 'left', 'top', 'right', 'bottom']) n.style.removeProperty(k); n.style.flex = 'none'; }
+      else { n.style.removeProperty('flex'); n.style.position = 'absolute'; N.moveTo(r.x - o.x, r.y - o.y)(n); if (anchor) p.style.position = 'relative'; }
+      if (size) Object.assign(n.style, size);
+      p.insertBefore(n, ref); moved = n;
+    }, () => moved);
+  }
+  async function arrange(how) {
+    const t = target(); if (!t) return;
+    await editNode(N.arranging(t.el, how), { el: t.el });
+  }
+
   // ── Pointer: pan, pick, drag, resize ──
   // A click picks the element under it; on an artboard's bare background or its name, the artboard.
   // Dragging moves what's picked, and otherwise the artboard.
@@ -785,25 +914,31 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   function hitAt(p) {
     const b = boardAt(p), doc = docOf(b); if (!doc) return null;
     let el = doc.elementFromPoint(p.x - b.x, p.y - b.y);
-    if (!el || el === doc.documentElement || el === doc.body) return null;
+    if (!el) return null;
+    const near = LINE_NEAR / cam.k, x = p.x - b.x, y = p.y - b.y;   // a thin line doesn't need a perfect aim
+    if (N.shapeOf(el) !== 'line') el = [...doc.querySelectorAll('[data-gamut-shape="line"]')].find(l => { const r = l.getBoundingClientRect(); return x >= r.left - near && x <= r.right + near && y >= r.top - near && y <= r.bottom + near; }) || el;
+    if (el === doc.body || el === doc.documentElement) return null;
     el = N.pickable(el);
     const comp = el.closest('[data-gamut-component]'), cur = nodeEl();   // a component is one thing until you've picked it
     if (comp && !(cur && comp.contains(cur))) return { b, el: comp };
     for (let r; el && el !== doc.body && (r = el.getBoundingClientRect(), r.width * cam.k < TINY && r.height * cam.k < TINY);) el = el.parentElement;   // too small to mean
     return el && el !== doc.body && el !== doc.documentElement ? { b, el } : null;
   }
-  const inDock = (e) => !!e.target.closest('.ds-dock');
+  const inDock = (e) => !!e.target.closest('.ds-dock, #ds-tools');
   const rectOf = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
   const around = (el) => [...N.siblings(el).filter(s => s !== el), el.parentElement, ...[...el.parentElement.children].filter(c => c !== el && N.isFree(c))].map(s => rectOf(s.getBoundingClientRect()));
 
   view.addEventListener('pointerdown', (e) => {
     if (inDock(e) || e.target.closest('button, [contenteditable]')) return;
     if (typing) typing.end();
-    if (e.button === 1 || (e.button === 0 && space)) drag = { kind: 'pan' };
+    notes.stop();
+    if (e.button === 1 || (e.button === 0 && (space || tool === 'hand'))) drag = { kind: 'pan' };
     else if (e.button !== 0) return;
+    else if (D.TOOLS[tool].draws) drag = { kind: 'draw', tool, start: toWorld(e) };
     else {
-      const p = toWorld(e), grip = e.target.dataset.grip, boardEl = e.target.closest('.ds-board:not(.ds-ghost)'), cur = nodeEl();
-      if (grip && cur) { drag = { kind: 'node-size', dir: grip, b: boards.get(node.board), el: cur, r: cur.getBoundingClientRect(), style: cur.getAttribute('style') }; }
+      const marked = e.target.closest('[data-note]'), p = toWorld(e), grip = e.target.dataset.grip, boardEl = e.target.closest('.ds-board:not(.ds-ghost)'), cur = nodeEl();
+      if (marked) { const id = marked.dataset.note, end = e.target.dataset.end || ''; drag = { kind: 'note', note: notes.start(id, end), click: () => {} }; if (notes.picked() !== id) { select([]); notes.pick(id); } }
+      else if (grip && cur) { drag = { kind: 'node-size', dir: grip, b: boards.get(node.board), el: cur, r: cur.getBoundingClientRect(), style: cur.getAttribute('style') }; }
       else if (e.target.classList.contains('ds-grip')) drag = { kind: 'size', b: boards.get(boardEl.dataset.id), moving: new Set([boardEl.dataset.id]) };
       else {
         const name = e.target.classList.contains('ds-name'), b = boardEl ? boards.get(boardEl.dataset.id) : boardAt(p), hit = name ? null : hitAt(p);
@@ -811,6 +946,10 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
           if (node) { const keep = [...sel]; select(keep); }
           sel.has(b.id) ? sel.delete(b.id) : sel.add(b.id); paintSelection();
           if (sel.has(b.id)) drag = { kind: 'move', moving: new Set(sel) };
+        } else if (b && hit && N.shapeOf(hit.el)) {   // what you drew moves by itself, picked or not
+          const el = hit.el;
+          drag = { kind: N.isFree(el) ? 'node-move' : 'node-order', b, el, r: el.getBoundingClientRect(), from: N.freeAt(el), style: el.getAttribute('style'), click: () => pick(b, el) };
+          if (cur !== el) drag.first = () => pick(b, el);
         } else if (b && hit && cur && cur.contains(hit.el)) {
           drag = { kind: N.isFree(cur) ? 'node-move' : 'node-order', b, el: cur, r: cur.getBoundingClientRect(), from: N.freeAt(cur), style: cur.getAttribute('style'), click: () => pick(b, hit.el) };
         } else if (b) {
@@ -819,7 +958,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       }
     }
     if (!drag) return;
-    hover(null);
+    if (drag.kind === 'draw') drag.free = e.ctrlKey || e.metaKey;
+    hover(null); guides([]);
     drag.x = e.clientX; drag.y = e.clientY; drag.cam = { ...cam }; drag.on = drag.kind === 'pan';
     if (drag.moving) drag.was = Object.fromEntries([...drag.moving].map(id => { const b = boards.get(id); return [id, { x: b.x, y: b.y, w: b.w, h: b.h }]; }));
     view.setPointerCapture(e.pointerId);
@@ -832,6 +972,16 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     if (!drag) {
       if (typing || space || inDock(e)) { if (!inDock(e)) hover(null); return; }
       cancelAnimationFrame(hoverAt);
+      if (tool === 'hand') return;
+      if (D.TOOLS[tool].marks || (tool === 'move' && e.target.closest('[data-note]'))) { hover(null); return; }
+      if (D.TOOLS[tool].draws) {   // what it would go in
+        hoverAt = requestAnimationFrame(() => {
+          if (drag || !D.TOOLS[tool].draws) return;
+          const p = toWorld(e), b = boardAt(p); guides([]);
+          showHome(b, b && homeOf(b, p, { x: p.x - b.x, y: p.y - b.y, w: 0, h: 0 }, e.ctrlKey || e.metaKey));
+        });
+        return;
+      }
       const name = e.target.closest('.ds-name, .ds-grip');
       hoverAt = requestAnimationFrame(() => { if (!drag) hover(name ? null : hitAt(toWorld(e))); });
       return;
@@ -840,10 +990,34 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     if (!drag.on) {
       if (Math.hypot(px, py) < DRAG) return;
       drag.on = true;
+      if (drag.first) drag.first();
       if (drag.kind === 'move' && ([...drag.moving].some(id => !sel.has(id)) || node)) select([...drag.moving]);
     }
     const dx = px / cam.k, dy = py / cam.k, near = e.altKey ? -1 : SNAP / cam.k;   // Alt: no snapping
     if (drag.kind === 'pan') { cam = { ...drag.cam, x: drag.cam.x + px, y: drag.cam.y + py }; paintCam(); }
+    else if (drag.kind === 'note') drag.note.move(dx, dy);
+    else if (drag.kind === 'draw' && D.TOOLS[drag.tool].marks) {
+      drag.to = e.shiftKey ? square(drag.start, toWorld(e)) : toWorld(e);
+      if (drag.tool === 'arrow') notes.preview(drag.start, drag.to, cam.k);
+    }
+    else if (drag.kind === 'draw') {
+      const a = drag.start, p = toWorld(e), b = boardAt(a), free = e.ctrlKey || e.metaKey;
+      let box = D.boxFrom(drag.tool, a, p, e.shiftKey);
+      const line = drag.tool === 'line' ? (box.w >= box.h ? 'x' : 'y') : '';
+      const home = b && homeOf(b, a, { ...box, x: box.x - b.x, y: box.y - b.y }, free);
+      let lines = [];
+      if (!(home && home.slot)) {   // lines up with what's around it
+        const doc = b && docOf(b), o = b ? { x: b.x, y: b.y } : { x: 0, y: 0 };
+        const others = doc && home ? [home.el === doc.body ? { x: b.x, y: b.y, w: b.w, h: b.h } : boxOf(b, home.el), ...[...home.el.children].map(c => boxOf(b, c)).filter(r => r.w && r.h)] : [...boards.values()];
+        const s = N.snap(box, others, near, { x: line === 'y' ? [] : [p.x < a.x ? 0 : 1], y: line === 'x' ? [] : [p.y < a.y ? 0 : 1] });
+        if (s.guides.length && !e.shiftKey) { box = D.boxFrom(drag.tool, a, { x: p.x + s.dx, y: p.y + s.dy }, false); lines = s.guides; }
+      }
+      guides(lines); showHome(b, home);
+      drag.box = { x: Math.round(box.x), y: Math.round(box.y), w: Math.max(1, Math.round(box.x + box.w) - Math.round(box.x)), h: Math.max(1, Math.round(box.y + box.h) - Math.round(box.y)) };
+      drag.free = free;
+      putBox($('ds-draw'), drag.box); $('ds-draw').className = drag.tool;
+      $('ds-draw').firstChild.textContent = line ? (line === 'x' ? drag.box.w : drag.box.h) : drag.tool === 'text' ? drag.box.w : `${drag.box.w} × ${drag.box.h}`;
+    }
     else if (drag.kind === 'move') {
       const was = Object.values(drag.was), x = Math.min(...was.map(r => r.x)), y = Math.min(...was.map(r => r.y));
       const box = { x: x + dx, y: y + dy, w: Math.max(...was.map(r => r.x + r.w)) - x, h: Math.max(...was.map(r => r.y + r.h)) - y };
@@ -858,12 +1032,18 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     else if (drag.kind === 'node-move') {
       const r = rectOf(drag.r), s = N.snap({ ...r, x: r.x + dx, y: r.y + dy }, around(drag.el), near);
       N.moveTo(drag.from.x + dx + s.dx, drag.from.y + dy + s.dy)(drag.el);
-      guides(s.guides, drag.b); paintNode(); props.fill();
+      drag.into = carriedTo(drag.b, drag.el, toWorld(e), e.ctrlKey || e.metaKey);
+      hover(null);
+      if (drag.into) { guides([]); showHome(drag.b, drag.into); } else guides(s.guides, drag.b);
+      paintNode(); props.fill();
     } else if (drag.kind === 'node-order') {
       const p = toWorld(e);
+      drag.into = carriedTo(drag.b, drag.el, p, e.ctrlKey || e.metaKey);
       drag.slot = e.ctrlKey || e.metaKey ? null : N.dropSlot(drag.el, p.x - drag.b.x, p.y - drag.b.y);   // Ctrl: out of the layout, right here
       drag.by = [dx, dy];
-      guides(drag.slot ? [drag.slot.line] : [], drag.b, 'slot'); paintNode(dx, dy);
+      hover(null);
+      if (drag.into) { guides([]); showHome(drag.b, drag.into); } else guides(drag.slot ? [drag.slot.line] : [], drag.b, 'slot');
+      paintNode(dx, dy);
       view.classList.add('carrying');
     } else if (drag.kind === 'node-size') {
       const r = rectOf(drag.r), ex = drag.dir.includes('e'), ey = drag.dir.includes('s');
@@ -880,7 +1060,23 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     const d = drag; drag = null;
     view.classList.remove('panning', 'carrying'); guides([]);
     if (!d || d.kind === 'pan') return;
+    if (d.kind === 'draw') {
+      hover(null); $('ds-draw').hidden = true;
+      if (D.TOOLS[d.tool].marks) {
+        notes.preview(null);
+        if (cancelled || (d.tool === 'arrow' && !d.to)) return;   // an arrow needs a drag
+        setTool('move'); select([]);
+        if (d.tool === 'note') notes.addNote(d.start, cam.k); else notes.addArrow(d.start, d.to, cam.k);
+        return;
+      }
+      if (cancelled) return;
+      const c = D.CLICK[d.tool], a = d.start, big = d.tool === 'frame' && !boardAt(a) ? SIZES[size] : c;
+      if (d.box) { draw(d.tool, a, d.box, d.free); return; }
+      draw(d.tool, a, { x: Math.round(a.x), y: Math.round(d.tool === 'text' ? a.y - 11 : a.y), w: big.w, h: big.h }, d.free);
+      return;
+    }
     if (!d.on) { if (d.click && !cancelled) d.click(); return; }
+    if (d.kind === 'note') { d.note.end(cancelled); return; }
     if (d.kind === 'move' || d.kind === 'size') {
       const moves = {};
       for (const id of d.moving) { const b = boards.get(id), f = d.was[id]; if (b) moves[id] = d.kind === 'size' ? { x: b.x, y: b.y, w: b.w, h: b.h, from: f } : { x: b.x, y: b.y, from: { x: f.x, y: f.y } }; }
@@ -888,7 +1084,11 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       return;
     }
     if (cancelled) { if (d.style === null) d.el.removeAttribute('style'); else d.el.setAttribute('style', d.style); paintNode(); return; }
-    if (d.kind === 'node-order') {
+    if (d.into && d.into.el.isConnected && d.el.isConnected) {
+      hover(null);
+      const r = d.el.getBoundingClientRect(), by = d.kind === 'node-order' ? d.by : [0, 0];
+      dirty = null; carry(d.b, d.el, d.into, { x: r.left + by[0], y: r.top + by[1] });
+    } else if (d.kind === 'node-order') {
       if (d.slot) editNode(N.reorder(d.slot.at), { el: d.el });
       else if (d.by) { const f = N.freeing(d.el); editNode((n) => { f(n); N.moveTo(parseFloat(n.style.left) + d.by[0], parseFloat(n.style.top) + d.by[1])(n); }, { el: d.el }); }
       paintNode();
@@ -898,7 +1098,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   view.addEventListener('pointercancel', () => drop(true));
   view.addEventListener('pointerleave', () => { cancelAnimationFrame(hoverAt); hover(null); });
   view.addEventListener('dblclick', (e) => {
-    if (inDock(e) || e.target.closest('button, .ds-name, .ds-grip')) return;
+    if (inDock(e) || tool !== 'move' || e.target.closest('button, .ds-name, .ds-grip')) return;
+    const marked = e.target.closest('[data-note]'); if (marked) { notes.edit(marked.dataset.note); return; }
     const hit = hitAt(toWorld(e));
     if (hit && N.hasText(hit.el)) type(hit.b, hit.el);
   });
@@ -922,7 +1123,9 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     else if (mod && e.shiftKey && key === 'e') { did(); exportSel(); }
     else if (mod && key === 'a') { did(); select([...boards.keys()]); }
     else if (mod || e.altKey) return;
+    else if (notes.picked() && /^(delete|backspace|escape|enter)$/.test(key) && (tool === 'move' || key !== 'escape')) { did(); if (key === 'escape') notes.pick(''); else if (key === 'enter') notes.edit(notes.picked()); else notes.remove(); }
     else if ((key === 'delete' || key === 'backspace') && sel.size) { did(); if (node) removeNode(); else removeBoards(); }
+    else if (key === 'escape' && tool !== 'move') { did(); if (drag && drag.kind === 'draw') drop(true); setTool('move'); }
     else if (key === 'escape' && sel.size) { did(); if (node) pickUp(); else select([]); }
     else if (key === 'enter' && node) { did(); const el = nodeEl(), b = boards.get(node.board); if (el && N.hasText(el)) type(b, el); else if (el && N.layerKids(el)[0]) pick(b, N.layerKids(el)[0]); }
     else if (/^arrow/.test(key) && sel.size) {
@@ -933,6 +1136,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     }
     else if (e.code === 'Digit1' && e.shiftKey) { did(); fit(); }
     else if (e.code === 'Digit2' && e.shiftKey && sel.size) { did(); fit([...sel].map(id => boards.get(id))); }
+    else if (!e.shiftKey && D.byKey(key) && canvas) { did(); if (!e.repeat) setTool(D.byKey(key)); }
+    else if (!e.shiftKey && key === D.IMAGE_KEY && canvas) { did(); fileIn.click(); }
     else if (key === '0') { did(); zoomBy(1 / cam.k); }
     else if (key === '+' || key === '=') { did(); zoomBy(1.25); }
     else if (key === '-') { did(); zoomBy(0.8); }
@@ -947,7 +1152,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   $('ds-zoom').addEventListener('click', () => zoomBy(1 / cam.k));
   $('ds-fit').addEventListener('click', () => fit());
   $('ds-dup').addEventListener('click', () => (node ? duplicateNode() : duplicate()));
-  $('ds-del').addEventListener('click', () => (node ? removeNode() : removeBoards()));
+  $('ds-del').addEventListener('click', () => (notes.picked() ? notes.remove() : node ? removeNode() : removeBoards()));
   const exportBtn = $('ds-export');
   async function exportSel() {
     if (!sel.size || !canvas || exportBtn.classList.contains('busy')) return;
@@ -997,19 +1202,19 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       },
       swap: swapStory,
     },
-    edit: change, free: setFree, up: pickUp, picker, done: () => view.focus(),
+    edit: change, free: setFree, arrange, up: pickUp, picker, done: () => view.focus(),
     resize(w, h) { const b = boards.get([...sel][0]); w = clamp(Math.round(w), 16, 8000); h = clamp(Math.round(h), 16, 8000); moveBoards({ [b.id]: { x: b.x, y: b.y, w, h, from: { x: b.x, y: b.y, w: b.w, h: b.h } } }); },
   });
   const layers = layersList.create($('ds-layers'), {
     pick: (el) => { pick(boards.get([...sel][0]), el); view.focus({ preventScroll: true }); },
     hover: (el) => hover(el ? { b: boards.get([...sel][0]), el } : null),
   });
-  paintChoices(); paintCam(); paintSelection(); paintEmpty();
+  setTool('move'); paintChoices(); paintCam(); paintSelection(); paintEmpty();
   return {
     open, renameCanvas,
     pending: (d, id) => !!(waiting.get(d + '|' + id) || {}).size,
     shown() { ipcRenderer.send(IPC.DESIGN_WATCH, { on: true }); },
-    hidden() { if (typing) typing.end(); saveDirty(); picker()?.hide?.(); tokenPop.hide(false); ipcRenderer.send(IPC.DESIGN_WATCH, { on: false }); },
+    hidden() { if (typing) typing.end(); notes.stop(); saveDirty(); picker()?.hide?.(); tokenPop.hide(false); ipcRenderer.send(IPC.DESIGN_WATCH, { on: false }); },
     turnEnded,
   };
 }

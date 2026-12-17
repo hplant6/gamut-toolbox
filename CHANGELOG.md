@@ -8,8 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Voice mode comes with you into the page tools.** With voice mode on, opening Box select, Move, Screenshot or any other tool puts it at the bottom of the tool's column. What you say is written into the tool's instruction, beside its selection chips, and Send, the ring, Enter or the headset button sends the tool. Anything you'd said before opening the tool comes along, and goes back to the chat if you cancel. Each tool's bar has a voice button too, to turn it on or off there.
+- **Drawing tools on the design canvas.** A bar at the bottom has Move, Frame, Text, Rectangle, Ellipse, Line, Hand and Image (V, F, T, R, O, L, H, I). Draw a frame on empty canvas for a new artboard, or inside an artboard for a container, then set its contents to line up across or down by themselves. Draw into a design Claude made and the piece joins its layout, with a line showing where; hold Ctrl to place it freely.
+- **Notes and arrows over designs.** Note (N) and Arrow (A) mark up a design without becoming part of it. They go to Claude with your request, along with what each arrow points at.
+- **Redraw.** Select a design and press it: Claude draws a new version beside the first, following your notes.
 
 ### Changed
+- **Build this takes one press.** It sends the whole selected design to be built in your project's code, with your notes and anything you've typed. Build part does the same for just the selected piece.
 - **A project and its canvas share one tab.** When a project has designs, its tab widens to two halves, the page and the canvas, next to the same chat. One your agent makes shows up there by itself, with a dot until you've looked, also in projects you're not on. Several canvases get an arrow to pick from. Each tab remembers the half you were on, and Ctrl+its number again flips to the other. Right-click to rename or hide the canvas.
 
 ### Fixed
