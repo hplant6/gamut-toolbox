@@ -1062,6 +1062,7 @@
       <!-- Design canvas (src/design/canvas.js) -->
       <div id="design-panel">
         <div id="ds-toolbar">
+          <button id="ds-secs-btn" type="button" class="ds-btn ds-needs-project" aria-pressed="false" title="Every section on this canvas: jump to one">Sections</button>
           <button id="ds-layers-btn" type="button" class="ds-btn ds-needs-project" aria-pressed="false" title="Show what the artboard is made of">Layers</button>
           <button id="ds-comps-btn" type="button" class="ds-btn ds-needs-project" aria-pressed="false" title="Place components from this project’s Storybook">Components</button>
           <button id="ds-add-page" type="button" class="ds-btn ds-needs-project" title="Copy the page that’s open in the Browser onto the canvas, at the size picked below">Bring in page</button>
@@ -1091,6 +1092,7 @@
             <div id="ds-guides"></div>
             <div id="ds-draw" hidden><span></span></div>
           </div>
+          <div id="ds-sections" class="ds-dock" role="list" aria-label="Sections" hidden></div>
           <div id="ds-layers" class="ds-dock" role="tree" aria-label="Layers" hidden></div>
           <div id="ds-comps" class="ds-dock" aria-label="Components" hidden></div>
           <div id="ds-props" class="ds-dock" aria-label="Properties" hidden></div>

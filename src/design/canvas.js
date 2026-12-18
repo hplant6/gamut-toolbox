@@ -50,6 +50,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   let dir = '', canvas = '', base = '', title = '';
   const boards = new Map();      // "section/file" → { id, sec, fid, base, name, x, y, w, h, html, stamp, el, frame, next }
   const sections = new Map();    // id (its folder) → { id, title, x, y, base, el, box }
+  let secPicked = null;          // the section whose title you clicked: the prompt bar adds to it
   const waiting = new Map();     // dir|canvas → its ghosts: they outlive a look at another tab
   let ghosts = new Map();        // id → { id, x, y, w, h, el, sid }: asked for, not written yet
   const sel = new Set();
@@ -125,8 +126,40 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       const t = s.el.querySelector('.ds-section-title');
       if (!t.isContentEditable) t.textContent = s.title || s.id.replace(/[-_]+/g, ' ');
       s.el.classList.toggle('selected', inSection(s).some(b => sel.has(b.id)));
+      s.el.classList.toggle('picked', secPicked === s);
+    }
+    paintOutline();
+  }
+  // Pick a section: the prompt bar adds to it (and the outline shows it).
+  function pickSection(sec, { focus = true } = {}) {
+    select([]); secPicked = sec; paintSelection();
+    if (focus) ask.focus();
+  }
+  // ── The outline: every section, top to bottom; a click goes there ──
+  const outline = $('ds-sections');
+  const secsBtn = $('ds-secs-btn');
+  function paintOutline() {
+    if (!outline || outline.hidden) return;
+    const list = [...sections.values()].sort((a, b) => (a.box || sectionBox(a)).y - (b.box || sectionBox(b)).y || (a.box || sectionBox(a)).x - (b.box || sectionBox(b)).x);
+    const sig = JSON.stringify([list.map(s => [s.id, s.title, inSection(s).length]), secPicked && secPicked.id]);
+    if (outline.dataset.sig === sig) return;   // repainted with every frame of a drag: only when it changed
+    outline.dataset.sig = sig;
+    outline.innerHTML = '';
+    if (!list.length) { outline.innerHTML = '<p class="dl-none">No sections yet. Describe something below and it gets one.</p>'; return; }
+    for (const s of list) {
+      const row = document.createElement('button');
+      row.type = 'button'; row.className = 'ds-sec-row' + (secPicked === s ? ' on' : ''); row.setAttribute('role', 'listitem');
+      row.title = 'Click to go there · double-click to rename';
+      const n = inSection(s).filter(b => boards.has(b.id)).length, drawing = inSection(s).length - n;
+      row.innerHTML = '<span class="ds-sec-name"></span><span class="ds-sec-count"></span>';
+      row.children[0].textContent = s.title || s.id;
+      row.children[1].textContent = (n ? `${n} artboard${n === 1 ? '' : 's'}` : 'Empty') + (drawing ? ` · ${drawing} being drawn` : '');
+      row.addEventListener('click', () => { goToSection(s); pickSection(s, { focus: false }); });
+      row.addEventListener('dblclick', () => { goToSection(s); renameSection(s); });
+      outline.appendChild(row);
     }
   }
+  function goToSection(s) { const r = s.box || sectionBox(s); fit([{ x: r.x, y: r.y - 60, w: r.w, h: r.h + 60 }]); }   // with its title
   const paintSectionsSoon = () => { if (!secPaint) secPaint = requestAnimationFrame(paintSections); };
   // The section a point is in, else the nearest one.
   function sectionAt(p) {
@@ -261,8 +294,10 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     if (note) { $('ds-sel').hidden = false; $('ds-sel-name').textContent = note.kind === 'arrow' ? 'Arrow' : 'Note'; }
     $('ds-redraw').disabled = !one;
     paintSectionsSoon();
-    ask.placeholder = el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
-    sendBtn.textContent = sel.size ? 'Change' : 'Design';
+    if (secPicked && !sections.has(secPicked.id)) secPicked = null;
+    const adding = !sel.size && secPicked;
+    ask.placeholder = el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : adding ? `Add to “${secPicked.title}”…` : 'Describe a screen or an idea: it gets a new section…';
+    sendBtn.textContent = sel.size ? 'Change' : adding ? 'Add' : 'Design';
     hover(null);
     paintNode();
     paintDocks();
@@ -291,10 +326,14 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   function guides(list, b = { x: 0, y: 0 }, cls = '') {
     $('ds-guides').innerHTML = list.map(g => `<i class="${cls}" style="left:${b.x + g.x}px;top:${b.y + g.y}px;${g.w ? `width:${g.w}px;height:calc(var(--t)/var(--ds-k))` : `height:${g.h}px;width:calc(var(--t)/var(--ds-k))`}"></i>`).join('');
   }
-  const leftDock = () => (prefs.left !== undefined ? prefs.left : prefs.layers === true ? 'layers' : '');   // 'layers', 'components' or ''
+  const leftDock = () => (prefs.left !== undefined ? prefs.left : prefs.layers === true ? 'layers' : '');   // 'sections', 'layers', 'components' or ''
   function paintDocks() {
     const t = target(), on = leftDock() === 'layers', parts = leftDock() === 'components';
     $('ds-comps').hidden = !parts;
+    const secs = leftDock() === 'sections';
+    if (outline.hidden !== !secs) { outline.hidden = !secs; delete outline.dataset.sig; }
+    secsBtn.classList.toggle('active', secs); secsBtn.setAttribute('aria-pressed', secs);
+    paintOutline();
     compsBtn.classList.toggle('active', parts); compsBtn.setAttribute('aria-pressed', parts);
     props.show(t ? t.el : null, t && t.whole ? { name: t.b.name, w: t.b.w, h: t.b.h } : false);
     $('ds-layers').hidden = !on;
@@ -304,7 +343,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   function select(ids) {
     if (typing) typing.end();
     saveDirty();
-    sel.clear();
+    sel.clear(); secPicked = null;
     ids.forEach(id => boards.has(id) && sel.add(id));
     node = null; notes.pick('');
     paintSelection();
@@ -479,6 +518,14 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
         r = await call('prompt', { ask: text, redraw: { id: b.id, name: b.name, title: `${root} v${n}` }, remarks: notesOn([b.id]), targets: [{ name: `${b.fid.replace(/-v\d+$/, '')} v${n}`, ...at }] });   // beside it, in its section
         if (r && here === dir + '|' + canvas) { r.targets.forEach(t => addGhost({ ...t, ...at }, s.id)); fit([b, ...ghosts.values()]); }
       } else if (sel.size) r = await call('prompt', { ask: text, part: el ? N.describe(el) : null, edit: [...sel].map(id => ({ id, name: boards.get(id).name })), remarks: notesOn([...sel]) });
+      else if (secPicked && sections.has(secPicked.id)) {
+        // Adding to a section: a new row under what's in it, and the agent sees the earlier ones.
+        const sec = secPicked, { w, h } = SIZES[size], had = inSection(sec);
+        const x0 = had.length ? Math.min(...had.map(b => b.x)) : sec.x, y0 = had.length ? Math.max(...had.map(b => b.y + b.h)) + ROW_GAP : sec.y;
+        const spot = (i) => ({ x: x0 + i * (w + GAP), y: y0 });
+        r = await call('prompt', { canvas: sec.id, addTo: true, ask: text, targets: Array.from({ length: count }, (_, i) => ({ name: count > 1 ? `${name} ${'abc'[i]}` : name, w, h, ...spot(i) })) });
+        if (r && here === dir + '|' + canvas) { r.targets.forEach((t, i) => addGhost({ ...t, ...spot(i) }, s.id)); paintSections(); paintEmpty(); fit([...inSection(sec)]); }
+      }
       else {
         // A new request is a new section, at the bottom of the canvas, named after what you asked
         // for. An empty "Untitled section" (from the design button) is used for it instead.
@@ -617,6 +664,46 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     for (const b of gone) await call('remove', { id: b.id });
     await refresh();
     pushUndo(async () => { for (const b of gone) await call('add', { canvas: b.sec, name: b.fid, html: b.html, at: { x: b.x, y: b.y, w: b.w, h: b.h } }); await refresh(); notesBack(); });
+    if (gone.length) toast(`Deleted ${gone.length === 1 ? `“${gone[0].name}”` : `${gone.length} artboards`}. Ctrl+Z puts ${gone.length === 1 ? 'it' : 'them'} back, or right-click the canvas → Recently deleted.`);
+  }
+
+  // ── Right-click: earlier versions of an artboard, and what was deleted ──
+  const ago = (t) => {
+    const d = Date.now() - t, at = new Date(t);
+    if (d < 60e3) return 'just now';
+    if (d < 3600e3) return `${Math.round(d / 60e3)} min ago`;
+    return at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  };
+  const byWhom = (by) => (by === 'you' ? 'your edit' : 'Claude');
+  const onBox = (p, r) => !!r && p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
+  async function contextMenu(e) {
+    const p = toWorld(e), under = document.elementFromPoint(e.clientX, e.clientY), here = dir + '|' + canvas;
+    const titleEl = under && under.closest('.ds-section-title');
+    const b = titleEl ? null : boardAt(p);
+    const sec = titleEl ? sections.get(titleEl.parentElement.dataset.section) : b ? sections.get(b.sec) : [...sections.values()].find(x => onBox(p, x.box)) || null;
+    const items = [];
+    let versions = [];
+    if (b) {
+      if (!sel.has(b.id) || sel.size > 1 || node) select([b.id]);
+      await settled();
+      versions = ((await call('versions', { canvas: b.sec, id: b.fid })) || {}).versions || [];
+      const earlier = versions.slice(1);   // the newest is what's showing
+      items.push({ label: 'Earlier versions', sub: earlier.length ? earlier.map(v => ({ label: `${ago(v.at)} · ${byWhom(v.by)}`, pick: 'v:' + v.name })) : [{ label: 'None yet', enabled: false }] });
+    }
+    const gone = ((await call('deleted', sec ? { only: sec.id } : {})) || {}).deleted || [];
+    items.push({ label: sec ? `Recently deleted in “${sec.title}”` : 'Recently deleted', sub: gone.length ? gone.slice(0, 20).map(x => ({ label: `${x.name} · ${ago(x.at)}${sec ? '' : ` · ${(sections.get(x.canvas) || {}).title || x.canvas}`}`, pick: 'd:' + x.canvas + '/' + x.id })) : [{ label: 'Nothing deleted', enabled: false }] });
+    const got = await call('menu', { x: e.clientX, y: e.clientY, items });
+    if (!got || !got.pick || here !== dir + '|' + canvas) return;
+    if (got.pick.startsWith('v:')) {
+      const v = versions.find(x => 'v:' + x.name === got.pick), r = await call('version', { canvas: b.sec, id: b.fid, name: v.name });
+      if (r && r.html != null && boards.get(b.id) === b && (await editSource(b, () => r.html))) toast(`“${b.name}” is back to its version from ${ago(v.at)}. Ctrl+Z undoes that.`);
+    } else {
+      const k = splitKey(got.pick.slice(2)), r = await call('restore', { canvas: k.sec, id: k.id });
+      if (!r) return;
+      await refresh();
+      const nb = boards.get(r.id);
+      if (nb) { select([r.id]); fit([nb]); toast(`“${nb.name}” is back.`); pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); }); }
+    }
   }
   // ── Changing one element ──
   // In the source and in the frame alike, so nothing has to reload.
@@ -1091,7 +1178,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       const secEl = e.target.closest('.ds-section-title'), sec = secEl && sections.get(secEl.parentElement.dataset.section);
       if (sec) {   // a section's title: drag moves the whole section, a click picks its artboards
         const ids = inSection(sec).filter(b => boards.has(b.id)).map(b => b.id);
-        drag = { kind: 'section', sec, from: { x: sec.x, y: sec.y }, moving: new Set(ids), ghostsWas: new Map(inSection(sec).filter(g => ghosts.has(g.id)).map(g => [g, { x: g.x, y: g.y }])), click: () => select(ids) };
+        drag = { kind: 'section', sec, from: { x: sec.x, y: sec.y }, moving: new Set(ids), ghostsWas: new Map(inSection(sec).filter(g => ghosts.has(g.id)).map(g => [g, { x: g.x, y: g.y }])), click: () => pickSection(sec) };
       }
       else if (marked) { const id = marked.dataset.note, end = e.target.dataset.end || ''; drag = { kind: 'note', note: notes.start(id, end), click: () => {} }; if (notes.picked() !== id) { select([]); notes.pick(id); } }
       else if (grip && cur) { drag = { kind: 'node-size', dir: grip, b: boards.get(node.board), el: cur, r: cur.getBoundingClientRect(), style: cur.getAttribute('style') }; }
@@ -1269,6 +1356,12 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   view.addEventListener('pointerup', () => drop(false));
   view.addEventListener('pointercancel', () => drop(true));
   view.addEventListener('pointerleave', () => { cancelAnimationFrame(hoverAt); hover(null); });
+  view.addEventListener('contextmenu', (e) => {
+    if (inDock(e) || !canvas || e.target.closest('[contenteditable]')) return;
+    e.preventDefault();
+    if (typing) typing.end();
+    contextMenu(e).catch((err) => console.warn('[design] menu', err));
+  });
   view.addEventListener('dblclick', (e) => {
     if (inDock(e)) return;
     // The view holds the pointer from the press, so the double-click lands on it, not on the
@@ -1350,6 +1443,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   }
   exportBtn.addEventListener('click', exportSel);
   const layersBtn = $('ds-layers-btn');
+  secsBtn.addEventListener('click', () => toggleDock('sections'));
   const compsBtn = $('ds-comps-btn');
   const toggleDock = (which) => { savePrefs({ left: leftDock() === which ? '' : which }); paintDocks(); };
   layersBtn.addEventListener('click', () => toggleDock('layers'));

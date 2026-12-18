@@ -6,6 +6,8 @@
 //   <project>/designs/<section>/canvas.json      its title + where each artboard sits in it — Gamut's
 //   <project>/designs/<section>/<artboard>.html  one artboard, a whole HTML page — written by agents
 //   <project>/designs/<section>/assets/…         images, icons, styles the artboards use
+//   <project>/designs/<section>/.versions/<artboard>/<time>-<hash>-<by>.html
+//                                                 the versions Gamut has seen of each artboard (git-ignored)
 // (Sections were separate canvases before 1.35, which is why the code calls a section `canvas`.)
 //
 // The split keeps agents and the app off each other's files: an agent makes an artboard by
@@ -25,6 +27,9 @@ const SECTION_GAP = 360;   // between one section's box and the next one down
 const ALL = '_all';        // the project's one canvas, as the app's tabs know it (not a folder: ID_RE refuses it)
 const DEFAULT = { w: 1440, h: 900 };
 const MAX_HTML = 8 * 1024 * 1024;
+const VERSIONS = '.versions';
+const KEEP_VERSIONS = 10;              // per artboard
+const OWN_RUN_MS = 3 * 60 * 1000;      // your hand edits this close together are one version
 const SIZES = {
   desktop: { label: 'Desktop', w: 1440, h: 900 },
   tablet: { label: 'Tablet', w: 834, h: 1112 },
@@ -222,6 +227,7 @@ async function readCanvas(projectDir, canvas, known = {}) {
     const b = { id, stamp, name: m.name, w: m.w, h: m.h, x: 0, y: 0 };
     if (at) { b.x = +at.x || 0; b.y = +at.y || 0; if (at.w) b.w = at.w; if (at.h) b.h = at.h; } else b.fresh = true;
     if (known[id] !== stamp) b.html = html;
+    await keepVersion(projectDir, canvas, id, html, whoWrote(file, stamp)).catch(() => {});
     boards.push(b);
   }
   const fresh = boards.filter(b => b.fresh);
@@ -244,6 +250,83 @@ function moveBoards(projectDir, canvas, moves) {
   });
 }
 
+// ── Versions: nothing on the canvas is lost ──
+// Every content of an artboard that Gamut sees is kept (the last KEEP_VERSIONS), marked with who
+// made it: 'you' (written by Gamut: your edits) or 'claude' (anything else: the agent). A run of
+// your own edits is one version, so fiddling with a colour doesn't push Claude's out. An artboard
+// whose file is gone but whose versions aren't is deleted, and can come back.
+const ownWrites = new Map();    // file → the stamp Gamut wrote it with
+const newestKept = new Map();   // versions folder → its newest { name, at, hash, by } (or null)
+const VERSION_RE = /^(\d+)-([a-f0-9]{12})-(you|claude)\.html$/;
+const parseVersion = (name) => { const m = VERSION_RE.exec(name); return m ? { name, at: +m[1], hash: m[2], by: m[3] } : null; };
+const hashOf = (html) => require('crypto').createHash('sha1').update(html).digest('hex').slice(0, 12);
+const versionsDir = (projectDir, canvas, id) => { boardFile(projectDir, canvas, id); return path.join(dirOf(projectDir, canvas), VERSIONS, id); };
+async function versionsIn(vdir) {
+  let names = [];
+  try { names = await fsp.readdir(vdir); } catch (_) { return []; }
+  return names.map(parseVersion).filter(Boolean).sort((a, b) => b.at - a.at);
+}
+async function keepVersion(projectDir, canvas, id, html, by) {
+  if (!html || !html.trim()) return;
+  const vdir = versionsDir(projectDir, canvas, id), hash = hashOf(html);
+  if (!newestKept.has(vdir)) newestKept.set(vdir, (await versionsIn(vdir))[0] || null);
+  const last = newestKept.get(vdir);
+  if (last && last.hash === hash) return;
+  if (!last) await ignoreVersions(projectDir);
+  await fsp.mkdir(vdir, { recursive: true });
+  const at = Math.max(Date.now(), last ? last.at + 1 : 0), name = `${at}-${hash}-${by}.html`;
+  await writeAtomic(path.join(vdir, name), html);
+  if (last && by === 'you' && last.by === 'you' && at - last.at < OWN_RUN_MS) await fsp.rm(path.join(vdir, last.name), { force: true });
+  newestKept.set(vdir, parseVersion(name));
+  for (const old of (await versionsIn(vdir)).slice(KEEP_VERSIONS)) await fsp.rm(path.join(vdir, old.name), { force: true });
+}
+// Versions are Gamut's working copies, not design: keep them out of the project's git.
+async function ignoreVersions(projectDir) {
+  const file = path.join(rootOf(projectDir), '.gitignore');
+  let had = ''; try { had = await fsp.readFile(file, 'utf8'); } catch (_) {}
+  if (!/^\.versions\/?\s*$/m.test(had)) await fsp.writeFile(file, had + (had && !had.endsWith('\n') ? '\n' : '') + '.versions/\n');
+}
+const whoWrote = (file, stamp) => (ownWrites.get(file) === stamp ? 'you' : 'claude');
+// What's in the file now, kept before it goes (a delete).
+async function keepCurrent(projectDir, canvas, id) {
+  const file = boardFile(projectDir, canvas, id);
+  try { const st = await fsp.stat(file); await keepVersion(projectDir, canvas, id, await fsp.readFile(file, 'utf8'), whoWrote(file, `${Math.round(st.mtimeMs)}-${st.size}`)); } catch (_) {}
+}
+// An artboard's versions, newest first: [{ name, at, by }].
+async function listVersions(projectDir, canvas, id) {
+  return (await versionsIn(versionsDir(projectDir, canvas, id))).map(({ name, at, by }) => ({ name, at, by }));
+}
+async function readVersion(projectDir, canvas, id, name) {
+  if (!VERSION_RE.test(String(name))) throw new Error('Bad version');
+  return fsp.readFile(path.join(versionsDir(projectDir, canvas, id), name), 'utf8');
+}
+// Artboards deleted (by you or by an agent) that can come back, newest first:
+// [{ canvas, id, name, at, by, version }]. `canvas`: only that section's.
+async function listDeleted(projectDir, canvas = '') {
+  const out = [];
+  for (const sec of canvas ? [canvas] : (await listCanvases(projectDir)).map(c => c.id)) {
+    const root = path.join(dirOf(projectDir, sec), VERSIONS);
+    let ids = []; try { ids = (await fsp.readdir(root)).filter(x => ID_RE.test(x)); } catch (_) { continue; }
+    for (const id of ids) {
+      if (fs.existsSync(boardFile(projectDir, sec, id))) continue;
+      const v = (await versionsIn(path.join(root, id)))[0]; if (!v) continue;
+      let html = ''; try { html = await fsp.readFile(path.join(root, id, v.name), 'utf8'); } catch (_) { continue; }
+      out.push({ canvas: sec, id, name: metaOf(html, id).name, at: v.at, by: v.by, version: v.name });
+    }
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+// Put a deleted artboard back, as its newest version (or `version`), where it was. → its id.
+async function restoreDeleted(projectDir, canvas, id, version = '') {
+  const v = version || ((await listVersions(projectDir, canvas, id))[0] || {}).name;
+  if (!v) throw new Error('There’s nothing to bring back.');
+  const html = await readVersion(projectDir, canvas, id, v);
+  const back = fs.existsSync(boardFile(projectDir, canvas, id)) ? await freeBoardId(projectDir, canvas, id) : id;
+  if (back !== id) { const at = (await readLayout(dirOf(projectDir, canvas))).boards[id]; if (at) await moveBoards(projectDir, canvas, { [back]: at }); }
+  await saveBoard(projectDir, canvas, back, html);
+  return back;
+}
+
 // Save an artboard's HTML. `stamp` is the version the edit was made to: if the file has changed
 // since (the agent rewrote it), nothing is written and { stale: true } comes back.
 async function saveBoard(projectDir, canvas, id, html, stamp) {
@@ -253,8 +336,10 @@ async function saveBoard(projectDir, canvas, id, html, stamp) {
     if (!st || `${Math.round(st.mtimeMs)}-${st.size}` !== stamp) return { stale: true };
   }
   await writeAtomic(file, html);
-  const st = await fsp.stat(file);
-  return { stamp: `${Math.round(st.mtimeMs)}-${st.size}` };
+  const st = await fsp.stat(file), now = `${Math.round(st.mtimeMs)}-${st.size}`;
+  ownWrites.set(file, now);
+  await keepVersion(projectDir, canvas, id, html, 'you').catch(() => {});
+  return { stamp: now };
 }
 
 async function freeBoardId(projectDir, canvas, want) {
@@ -305,7 +390,7 @@ const RULES = [
   'Elements with `data-gamut-component` are the project\'s own components, placed from its Storybook; each one\'s styles are in its `<style data-gamut-story>`. You can move them and change their words. Don\'t redraw them or edit that sheet: restyle one only when asked, with inline styles.',
   'Leave elements with a `data-gamut-item` attribute where they are: the user placed them by hand.',
   'Write only the `.html` files. `canvas.json` and `sections.json` are Gamut\'s (it places new artboards and sections itself).',
-  'Never delete, rename or overwrite artboards from earlier requests: they\'re the user\'s record of the work.',
+  'Never delete, rename or overwrite artboards from earlier requests: they\'re the user\'s record of the work. (Gamut keeps their past versions in `.versions/`: leave that folder alone.)',
 ];
 function agentLines(projectDir, shellPath = (p) => p) {
   const dir = rootOf(projectDir), sh = shellPath(dir);
@@ -336,7 +421,7 @@ function remarkLines(remarks, many) {
 // The message behind the canvas's prompt bar. `targets`: new artboards to make ({ id, w, h });
 // `edit`: artboards to change ({ id, name }); `part`: only this element of it ({ label, selector, html });
 // `redraw`: the new artboard is another version of this one ({ id, name, title }); `remarks`: the user's notes on them.
-function composePrompt({ dir, ask, targets = [], edit = [], part = null, redraw = null, remarks = [], agentPath = (p) => p }) {
+function composePrompt({ dir, ask, targets = [], edit = [], part = null, redraw = null, remarks = [], section = null, agentPath = (p) => p }) {
   const list = (a) => a.map(t => `- \`${agentPath(t.file || path.join(dir, t.id + '.html'))}\`${t.w ? ` (${t.w}×${t.h})` : ` ("${t.name}")`}`).join('\n');
   const lines = [];
   if (edit.length && part) {
@@ -353,6 +438,7 @@ function composePrompt({ dir, ask, targets = [], edit = [], part = null, redraw 
   } else {
     lines.push(targets.length === 1 ? 'Design this on the Gamut design canvas, as one artboard:' : `Design this on the Gamut design canvas, as ${targets.length} artboards that take clearly different approaches (layout and idea, not just colour):`, list(targets),
       '', 'Write each file as soon as it\'s ready: the user is watching them appear.');
+    if (section && section.boards.length) lines.push('', `They go in the section "${section.title}", with the earlier designs for the same work. Look at those first, and keep to what they settled unless the request changes it. Don't change them:`, list(section.boards));
   }
   if (remarks.length) lines.push('', `${redraw ? 'The user\'s notes on it, to follow' : 'The user has also pinned these notes over the design. Follow the ones this request is about'}:`, '', ...remarkLines(remarks, edit.length > 1), '', 'The notes aren\'t part of the design: don\'t draw them.');
   lines.push('', 'Rules for artboards:', ...RULES.map(r => '- ' + r), '', 'This is a mockup: don\'t change the project\'s own code. When you\'re done, reply in a sentence or two.');
@@ -387,7 +473,7 @@ function composeBuild({ ask, boards, part = null, components = [], remarks = [],
 }
 
 module.exports = {
-  ALL, SECTION_PAD, SECTION_GAP, readSections, moveSection, readAll, overview, boxOf, placeSections,
+  ALL, SECTION_PAD, SECTION_GAP, keepCurrent, listVersions, readVersion, listDeleted, restoreDeleted, readSections, moveSection, readAll, overview, boxOf, placeSections,
   composeBuild, saveNotes, sourceOf, componentsOf,
   SIZES, GAP, ROW_GAP, ID_RE, slug, rootOf, dirOf, boardFile, metaOf, listCanvases, createCanvas, renameCanvas, readCanvas,
   moveBoards, saveBoard, addBoard, freeBoardId, writeAssets, fingerprint, agentLines, composePrompt,

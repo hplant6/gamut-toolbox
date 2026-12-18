@@ -7180,7 +7180,17 @@ const DESIGN_OPS = {
   move: async (d, r) => { await designs.moveBoards(d, r.canvas, r.moves); return {}; },
   save: async (d, r) => designs.saveBoard(d, r.canvas, r.id, String(r.html), r.stamp),
   add: async (d, r) => ({ id: await designs.addBoard(d, r.canvas, { name: r.name, html: String(r.html), at: r.at }) }),
-  remove: async (d, r) => { await shell.trashItem(designs.boardFile(d, r.canvas, r.id)).catch(() => fsp.rm(designs.boardFile(d, r.canvas, r.id))); return {}; },   // no recycle bin on a WSL share
+  // What it was is kept first (src/design/store.js versions), so it can come back from Recently deleted.
+  remove: async (d, r) => { await designs.keepCurrent(d, r.canvas, r.id); await shell.trashItem(designs.boardFile(d, r.canvas, r.id)).catch(() => fsp.rm(designs.boardFile(d, r.canvas, r.id))); return {}; },   // no recycle bin on a WSL share
+  versions: async (d, r) => ({ versions: await designs.listVersions(d, r.canvas, r.id) }),
+  version: async (d, r) => ({ html: await designs.readVersion(d, r.canvas, r.id, r.name) }),
+  deleted: async (d, r) => ({ deleted: await designs.listDeleted(d, r.only || '') }),
+  restore: async (d, r) => ({ id: await designs.restoreDeleted(d, r.canvas, r.id, r.version || '') }),
+  // A right-click menu: items { label, pick?, enabled?, sub? } or '-'. → { pick } (none: closed).
+  menu: (d, { x, y, items }) => new Promise((done) => {
+    const build = (list) => list.map(i => (i === '-' ? { type: 'separator' } : i.sub ? { label: String(i.label), submenu: build(i.sub), enabled: i.enabled !== false } : { label: String(i.label), enabled: i.enabled !== false, click: () => done({ pick: i.pick }) }));
+    Menu.buildFromTemplate(build(items || [])).popup({ window: mainWindow, x: Math.round(x), y: Math.round(y), callback: () => setTimeout(() => done({}), 200) });
+  }),
   asset: async (d, r) => { await designs.writeAssets(d, r.canvas, 'placed', { [r.name]: Buffer.from(r.data) }); return { src: 'assets/placed/' + r.name }; },
   // New artboards' files are named before the agent writes them, so their places can be shown waiting.
   prompt: async (d, r) => {
@@ -7203,7 +7213,9 @@ const DESIGN_OPS = {
       targets.push({ id, w: t.w, h: t.h });
       await designs.moveBoards(d, r.canvas, { [id]: { x: t.x, y: t.y } });
     }
-    return { targets, section, canvas: r.canvas, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit, part: r.part || null, redraw: r.redraw ? { ...r.redraw, file: designs.boardFile(d, r.redraw.sec || r.canvas, r.redraw.id) } : null, remarks: r.remarks || [] }) };
+    // Adding to a section: what's in it already, so the new ones belong with it.
+    const into = r.addTo ? await designs.readCanvas(d, r.canvas).then(c => ({ title: c.title, boards: c.boards.filter(b => !targets.some(t => t.id === b.id)).map(b => ({ id: b.id, name: b.name })) })).catch(() => null) : null;
+    return { targets, section, canvas: r.canvas, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit, section: into, part: r.part || null, redraw: r.redraw ? { ...r.redraw, file: designs.boardFile(d, r.redraw.sec || r.canvas, r.redraw.id) } : null, remarks: r.remarks || [] }) };
   },
   capture: async (d, r) => captureToCanvas(d, r),
   tokens: async (d) => designTokens(d).then(({ tokens, fonts }) => ({ tokens, fonts: fonts.map(f => f.family) })),

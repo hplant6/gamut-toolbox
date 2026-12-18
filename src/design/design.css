@@ -50,6 +50,8 @@ button.ds-btn.busy { color: var(--spec-accent); cursor: progress; }
   border: calc(1px / var(--ds-k)) solid color-mix(in srgb, var(--spec-text) 14%, transparent);
   border-radius: calc(10px / var(--ds-k));
 }
+.ds-section.picked { border-color: var(--spec-selection, var(--spec-accent)); border-width: calc(2px / var(--ds-k)); }
+.ds-section.picked .ds-section-title { color: var(--spec-selection, var(--spec-accent)); }
 .ds-section.selected { border-color: color-mix(in srgb, var(--spec-selection, var(--spec-accent)) 55%, transparent); }
 .ds-section-title {
   position: absolute; left: 0; bottom: 100%; pointer-events: auto; cursor: default;
@@ -179,7 +181,14 @@ button#ds-send:hover:not(:disabled) { color: var(--text-on-accent); background: 
   background: var(--bg-panel); font-family: var(--font-ui); font-size: 11.5px; color: var(--spec-text-dim);
 }
 .ds-dock[hidden], .ds-dock [hidden] { display: none !important; }
-#ds-layers, #ds-comps { left: 0; width: 208px; padding: 8px 6px; box-sizing: border-box; border-right: 1px solid var(--border); }
+#ds-sections .ds-sec-row { display: flex; flex-direction: column; align-items: stretch; gap: 1px; width: 100%; min-width: 0; height: auto; padding: 6px 8px; background: transparent; border: none; border-radius: 5px; text-align: left; cursor: pointer; font-family: var(--font-ui); }
+#ds-sections .ds-sec-row:hover, #ds-sections .ds-sec-row:focus-visible { background: var(--spec-header-bg); outline: none; }
+#ds-sections .ds-sec-row.on { background: color-mix(in srgb, var(--spec-selection, var(--spec-accent)) 16%, transparent); }
+#ds-sections .ds-sec-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--spec-text); }
+#ds-sections .ds-sec-row.on .ds-sec-name { color: var(--spec-selection, var(--spec-accent)); }
+#ds-sections .ds-sec-count { font-size: 10.5px; color: var(--spec-text-dim); }
+#ds-sections .dl-none { margin: 8px 6px; line-height: 1.45; }
+#ds-sections, #ds-layers, #ds-comps { left: 0; width: 208px; padding: 8px 6px; box-sizing: border-box; border-right: 1px solid var(--border); }
 #ds-props { right: 0; width: 228px; box-sizing: border-box; border-left: 1px solid var(--border); }
 button.ds-btn.active { color: var(--spec-accent); }
 .dl-row { display: flex; align-items: center; gap: 4px; height: 24px; padding-right: 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
