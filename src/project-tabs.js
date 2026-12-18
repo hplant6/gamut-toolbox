@@ -148,11 +148,13 @@ function init(api) {
     if (!pid) { api.toast('Open a project first: designs are saved in it.'); return; }
     creating = true;
     try {
-      const n = ((await askDesigns('list')).canvases || []).filter(c => /^Untitled design/.test(c.title)).length;
-      const r = await askDesigns('create', { title: n ? `Untitled design ${n + 1}` : 'Untitled design' });
-      if (!r.id) { api.toast(r.error || 'That design couldn’t be made.'); return; }
+      // One canvas per project: open it (with a first, empty section if it has none yet).
+      if (!((await askDesigns('list')).canvases || []).length) {
+        const r = await askDesigns('create', { title: 'Untitled section' });
+        if (!r.id) { api.toast(r.error || 'That design couldn’t be made.'); return; }
+      }
       if (pid !== api.getActiveId()) return;
-      if (await showCanvas(pid, r.id)) document.getElementById('ds-ask')?.focus();
+      if (await showCanvas(pid, '_all')) document.getElementById('ds-ask')?.focus();
       look(pid);
     } finally { creating = false; }
   }
@@ -163,6 +165,7 @@ function init(api) {
   };
   async function rename(pid) {
     const c = targetOf(pid);
+    if (c && c.id === '_all') return;   // the project's one canvas: its sections are renamed on it
     if (!c || (!isShown(pid, c.id) && !(await showCanvas(pid, c.id)))) return;
     const tab = tabOf(pid), el = tab && tab.querySelector('.pt-canvas-name');
     if (!el || renaming) return;

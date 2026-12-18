@@ -1,6 +1,10 @@
-// Design canvas — the Design tab (docs/design-canvas.md). An endless surface of artboards, each
-// an HTML file in <project>/designs/<canvas>/ (src/design/store.js keeps the files). The chat's
-// agent draws them; the prompt bar asks it to, and they appear as they're written.
+// Design canvas — the Design tab (docs/design-canvas.md). One endless surface per project, of
+// artboards grouped into sections (Figma-style boxes, one per request). Each artboard is an HTML
+// file in <project>/designs/<section>/ (src/design/store.js keeps the files). The chat's agent
+// draws them; the prompt bar asks it to, and they appear as they're written.
+//
+// An artboard's id here is "<section>/<file>" and its x, y are on the whole canvas; call() turns
+// those into the section and the section's own coordinates that the files use.
 //
 // Artboards are shown in <iframe sandbox="allow-same-origin"> WITHOUT allow-scripts, and that has
 // to stay so: this window has Node, and a same-origin frame that could run scripts could reach it.
@@ -11,7 +15,7 @@
 
 const { ipcRenderer } = require('electron');
 const { IPC } = require('../ipc-channels');
-const { SIZES, GAP, ROW_GAP } = require('./store');
+const { SIZES, GAP, ROW_GAP, SECTION_PAD, ALL } = require('./store');
 const { placeable } = require('./svg');
 const N = require('./node');
 const D = require('./draw');
@@ -44,7 +48,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   const view = $('ds-view'), world = $('ds-world'), ask = $('ds-ask'), sendBtn = $('ds-send');
 
   let dir = '', canvas = '', base = '', title = '';
-  const boards = new Map();      // id → { id, name, x, y, w, h, html, stamp, el, frame, next }
+  const boards = new Map();      // "section/file" → { id, sec, fid, base, name, x, y, w, h, html, stamp, el, frame, next }
+  const sections = new Map();    // id (its folder) → { id, title, x, y, base, el, box }
   const waiting = new Map();     // dir|canvas → its ghosts: they outlive a look at another tab
   let ghosts = new Map();        // id → { id, x, y, w, h, el, sid }: asked for, not written yet
   const sel = new Set();
@@ -57,10 +62,113 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   let size = SIZES[prefs.size] ? prefs.size : 'desktop', count = [1, 2, 3].includes(prefs.count) ? prefs.count : 3;
 
   const savePrefs = (p) => { prefs = { ...prefs, ...p }; try { localStorage.setItem(LS, JSON.stringify(prefs)); } catch (_) {} };
+  // Main's ops work on one section (its folder) in its own coordinates: the section comes from the
+  // artboard ids given, an explicit `canvas`, or where `at` is; ids that come back get it again.
+  const NEEDS_SECTION = new Set(['add', 'remove', 'save', 'rename', 'font', 'asset', 'capture', 'story', 'prompt', 'move', 'notes', 'moveSection']);
   async function call(op, args = {}) {
-    const r = await ipcRenderer.invoke(IPC.DESIGN, { op, dir, canvas, ...args });
+    args = { ...args };
+    let sec = args.canvas && args.canvas !== ALL ? args.canvas : '';
+    const take = (k) => { const x = splitKey(k); if (!sec) sec = x.sec; return x; };
+    if (typeof args.id === 'string' && args.id.includes('/')) args.id = take(args.id).id;
+    if (args.board && String(args.board.id).includes('/')) { const x = take(args.board.id); args.board = { ...args.board, id: x.id, sec: x.sec }; }
+    for (const k of ['boards', 'edit']) if (Array.isArray(args[k])) args[k] = args[k].map(b => { const x = take(b.id); return { ...b, id: x.id, sec: x.sec }; });
+    if (args.redraw) { const x = take(args.redraw.id); args.redraw = { ...args.redraw, id: x.id, sec: x.sec }; }
+    if (!sec && NEEDS_SECTION.has(op) && !args.newSection) {
+      const one = boards.get([...sel][0]);
+      const s = args.at ? await sectionFor(args.at) : one ? sections.get(one.sec) : await sectionFor(middle());
+      if (!s) return null;
+      sec = s.id;
+    }
+    const s = sections.get(sec);
+    if (s && args.at) args.at = { ...args.at, x: args.at.x - s.x, y: args.at.y - s.y };
+    if (s && Array.isArray(args.targets) && !args.newSection) args.targets = args.targets.map(t => ({ ...t, x: t.x - s.x, y: t.y - s.y }));
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op, dir, ...args, canvas: sec });
     if (r && r.error) { toast(r.error); return null; }
+    if (r && sec && typeof r.id === 'string' && op !== 'create') r.id = secKey(sec, r.id);
+    if (r && Array.isArray(r.targets)) r.targets = r.targets.map(t => ({ ...t, id: secKey(r.canvas || sec, t.id) }));
     return r;
+  }
+
+  // ── Sections: a titled box around each request's artboards ──
+  const secKey = (sec, id) => sec + '/' + id;
+  const splitKey = (k) => { k = String(k); const i = k.indexOf('/'); return i < 0 ? { sec: '', id: k } : { sec: k.slice(0, i), id: k.slice(i + 1) }; };
+  const shiftNote = (n, dx, dy) => (n.kind === 'arrow' ? { ...n, x1: n.x1 + dx, y1: n.y1 + dy, x2: n.x2 + dx, y2: n.y2 + dy } : { ...n, x: n.x + dx, y: n.y + dy });
+  const inSection = (s) => [...boards.values(), ...ghosts.values()].filter(b => b.sec === s.id);
+  function sectionBox(s) {
+    const list = inSection(s);
+    if (!list.length) return { x: s.x - SECTION_PAD, y: s.y - SECTION_PAD, w: SIZES.desktop.w + SECTION_PAD * 2, h: SIZES.desktop.h + SECTION_PAD * 2 };   // as store.boxOf
+    const x0 = Math.min(...list.map(b => b.x)), y0 = Math.min(...list.map(b => b.y));
+    const x1 = Math.max(...list.map(b => b.x + b.w)), y1 = Math.max(...list.map(b => b.y + b.h));
+    return { x: x0 - SECTION_PAD, y: y0 - SECTION_PAD, w: x1 - x0 + SECTION_PAD * 2, h: y1 - y0 + SECTION_PAD * 2 };
+  }
+  function makeSectionEl(s) {
+    const el = document.createElement('div');
+    el.className = 'ds-section';
+    el.dataset.section = s.id;
+    el.innerHTML = '<div class="ds-section-title" title="Drag to move this section · double-click to rename it"></div>';
+    world.prepend(el);   // behind the artboards
+    return el;
+  }
+  function addSection(info) {
+    let s = sections.get(info.id);
+    if (!s) { s = { id: info.id }; s.el = makeSectionEl(s); sections.set(info.id, s); }
+    Object.assign(s, info);
+    return s;
+  }
+  let secPaint = 0;
+  function paintSections() {
+    cancelAnimationFrame(secPaint); secPaint = 0;
+    for (const s of sections.values()) {
+      const r = s.box = sectionBox(s);
+      s.el.style.transform = `translate(${r.x}px, ${r.y}px)`;
+      s.el.style.width = r.w + 'px'; s.el.style.height = r.h + 'px';
+      const t = s.el.querySelector('.ds-section-title');
+      if (!t.isContentEditable) t.textContent = s.title || s.id.replace(/[-_]+/g, ' ');
+      s.el.classList.toggle('selected', inSection(s).some(b => sel.has(b.id)));
+    }
+  }
+  const paintSectionsSoon = () => { if (!secPaint) secPaint = requestAnimationFrame(paintSections); };
+  // The section a point is in, else the nearest one.
+  function sectionAt(p) {
+    let best = null, far = Infinity;
+    for (const s of sections.values()) {
+      const r = s.box || sectionBox(s);
+      const d = Math.hypot(Math.max(r.x - p.x, 0, p.x - (r.x + r.w)), Math.max(r.y - p.y, 0, p.y - (r.y + r.h)));
+      if (d < far) { best = s; far = d; }
+    }
+    return best;
+  }
+  // …or a new one, when the canvas has none.
+  async function sectionFor(p) {
+    const s = sectionAt(p); if (s) return s;
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'create', dir, title: 'Untitled section' });
+    if (!r || r.error) { if (r) toast(r.error); return null; }
+    await refresh();
+    return sections.get(r.id) || null;
+  }
+  function moveSectionTo(s, at, { record = true } = {}) {
+    const from = { x: s.x, y: s.y }, dx = at.x - s.x, dy = at.y - s.y;
+    if (!dx && !dy) return;
+    s.x = at.x; s.y = at.y;
+    for (const b of inSection(s)) { b.x += dx; b.y += dy; placeEl(b); }
+    paintSections(); notes.paint();
+    if (record) pushUndo(() => moveSectionTo(s, from, { record: false }), () => moveSectionTo(s, at, { record: false }));
+    return call('moveSection', { canvas: s.id, to: at });   // `to`, not `at`: call() would take `at` into the section's own coordinates
+  }
+  function renameSection(s) {
+    const el = s.el.querySelector('.ds-section-title');
+    if (el.isContentEditable) return;
+    el.contentEditable = 'plaintext-only'; el.spellcheck = false; el.focus();
+    getSelection().selectAllChildren(el);
+    const done = (keep) => {
+      if (!el.isContentEditable) return;
+      el.contentEditable = 'false'; el.removeAttribute('contenteditable');
+      const name = el.textContent.replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (keep && name && name !== s.title) { const was = s.title; s.title = name; call('rename', { canvas: s.id, title: name }); pushUndo(() => { s.title = was; paintSections(); return call('rename', { canvas: s.id, title: was }); }); }
+      paintSections();
+    };
+    el.onblur = () => done(true);
+    el.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(true); view.focus(); } else if (e.key === 'Escape') { e.preventDefault(); done(false); view.focus(); } };
   }
 
   // ── Camera ──
@@ -96,8 +204,8 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   const boardAt = (p) => [...boards.values()].reverse().find(b => p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h) || null;
 
   // ── Artboards on screen ──
-  function frameHtml(html) {
-    const esc = base.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  function frameHtml(html, from = base) {
+    const esc = (from || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
     const extra = `<base href="${esc}"><style>::-webkit-scrollbar{display:none}</style>`;
     return html.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, '').replace(/^\s*(?:<!doctype[^>]*>)?/i, (m) => (m || '<!doctype html>') + extra);
   }
@@ -121,20 +229,20 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     };
     f.addEventListener('load', show);
     setTimeout(show, 3000);       // a slow font or image doesn't hold it up
-    f.srcdoc = frameHtml(b.html);
+    f.srcdoc = frameHtml(b.html, b.base);
     b.el.querySelector('.ds-page').appendChild(f);
   }
   function placeEl(b) {
     b.el.style.transform = `translate(${b.x}px, ${b.y}px)`;
     b.el.style.width = b.w + 'px'; b.el.style.height = b.h + 'px';
     if (boards.get(b.id) === b) notes.paint();   // they move with it
+    paintSectionsSoon();                          // and its section's box with it
   }
   function makeBoardEl(b) {
     const el = document.createElement('div');
     el.className = 'ds-board';
     el.dataset.id = b.id;
     el.innerHTML = '<div class="ds-name"></div><div class="ds-page"></div><div class="ds-grip" title="Drag to resize"></div>';
-    el.querySelector('.ds-name').addEventListener('dblclick', () => rename(b));
     world.appendChild(el);
     return el;
   }
@@ -152,6 +260,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     panel.classList.toggle('noted', !!note);
     if (note) { $('ds-sel').hidden = false; $('ds-sel-name').textContent = note.kind === 'arrow' ? 'Arrow' : 'Note'; }
     $('ds-redraw').disabled = !one;
+    paintSectionsSoon();
     ask.placeholder = el ? `Change just “${N.labelOf(el)}”…` : one ? `Change “${one.name}”…` : sel.size ? `Change these ${sel.size} artboards…` : 'Describe a screen or an idea…';
     sendBtn.textContent = sel.size ? 'Change' : 'Design';
     hover(null);
@@ -232,13 +341,24 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   async function readNow() {
     if (!dir || !canvas) return;
     const at = dir + '|' + canvas, rev = notesRev;
-    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'read', dir, canvas, known: Object.fromEntries([...boards.values()].map(b => [b.id, b.stamp])) });
+    const r = await ipcRenderer.invoke(IPC.DESIGN, { op: 'all', dir, known: Object.fromEntries([...boards.values()].map(b => [b.id, b.stamp])) });
     if (at !== dir + '|' + canvas) return;   // moved on meanwhile
-    if (!r || r.error) return;   // its folder is gone: the tab closes itself
-    base = r.base; title = r.title;
-    const freshNotes = rev === notesRev && !notesSaving && !drag ? r.notes : null;   // yours are newer
-    const seen = new Set();
-    for (const n of r.boards) {
+    if (!r || r.error || !r.sections) return;
+    base = (r.sections[0] || {}).base || '';
+    const freshNotes = rev === notesRev && !notesSaving && !drag ? [] : null;   // yours are newer
+    const seen = new Set(), seenSec = new Set();
+    // Every artboard on the whole canvas: its section's place plus its own place in it.
+    const all = [];
+    for (const sec of r.sections) {
+      seenSec.add(sec.id);
+      const held = drag && drag.kind === 'section' && drag.sec && drag.sec.id === sec.id;   // in your hand
+      const sx = held ? drag.sec.x : sec.x, sy = held ? drag.sec.y : sec.y;
+      addSection({ id: sec.id, title: sec.title, base: sec.base, x: sx, y: sy });
+      for (const n of sec.boards) all.push({ ...n, id: secKey(sec.id, n.id), fid: n.id, sec: sec.id, base: sec.base, x: sx + n.x, y: sy + n.y });
+      if (freshNotes) for (const n of sec.notes || []) freshNotes.push(n.board ? { ...n, board: secKey(sec.id, n.board) } : shiftNote(n, sx, sy));
+    }
+    for (const [id, x] of sections) if (!seenSec.has(id)) { x.el.remove(); sections.delete(id); }
+    for (const n of all) {
       seen.add(n.id);
       const g = ghosts.get(n.id);
       if (g) { g.el.remove(); ghosts.delete(n.id); onPending(); }
@@ -257,12 +377,14 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       if (redraw) paintFrame(b);
     }
     for (const [id, b] of boards) if (!seen.has(id)) { b.el.remove(); boards.delete(id); sel.delete(id); if (node && node.board === id) node = null; }
-    if (freshNotes) notes.set(freshNotes); else notes.paint();
+    if (freshNotes) { notes.set(freshNotes); notesSent = notesBySection(freshNotes); } else notes.paint();
+    paintSections();
     paintSelection();
     paintEmpty();
   }
   function clearCanvas() {
     notes.clear();
+    sections.forEach(x => x.el.remove()); sections.clear(); notesSent = new Map();
     boards.forEach(b => b.el.remove()); boards.clear();
     ghosts.forEach(g => g.el.remove());   // still in `waiting`
     ghosts = new Map();
@@ -298,15 +420,11 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     loadTokens(); if (leftDock() === 'components') loadStories();
     return c.title;
   }
-  async function renameCanvas(name) {
-    const id = canvas;
-    if (!(await call('rename', { title: name }))) return;
-    if (id === canvas) title = name;
-    onTitle(id, name);
-  }
+  // The project's canvas has no name of its own any more: its sections do (renameSection).
+  async function renameCanvas() {}
 
-  ipcRenderer.on(IPC.DESIGN_CHANGED, (_, { dir: d, canvases: ids } = {}) => {
-    if (ids && d === dir && ids.includes(canvas)) refresh();
+  ipcRenderer.on(IPC.DESIGN_CHANGED, (_, { dir: d } = {}) => {
+    if (d === dir && canvas) refresh();   // any section of this project's canvas
   });
 
   // ── Asking for designs ──
@@ -318,7 +436,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     const el = document.createElement('div');
     el.className = 'ds-board ds-ghost';
     el.innerHTML = '<div class="ds-page"><span class="ds-ghost-text">Claude is drawing</span><button type="button" class="ds-ghost-x" title="Stop waiting for this one">×</button></div>';
-    const g = { ...t, el, sid };
+    const g = { sec: splitKey(t.id).sec, ...t, el, sid };
     el.querySelector('.ds-ghost-x').addEventListener('click', () => { el.remove(); ghosts.delete(t.id); paintEmpty(); onPending(); });
     placeEl(g);
     world.appendChild(el);
@@ -358,16 +476,23 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
         const b = boards.get([...sel][0]); if (!b) return;
         const at = { ...beside(b), w: b.w, h: b.h }, root = b.name.replace(/ v\d+$/, ''), names = new Set([...boards.values()].map(x => x.name)), ids = new Set([...boards.keys(), ...ghosts.keys()]);
         let n = 2; while (names.has(`${root} v${n}`) || [...ids].some(id => id.endsWith(`-v${n}`) && b.id.startsWith(id.slice(0, -`-v${n}`.length)))) n++;
-        r = await call('prompt', { ask: text, redraw: { id: b.id, name: b.name, title: `${root} v${n}` }, remarks: notesOn([b.id]), targets: [{ name: `${b.id.replace(/-v\d+$/, '')} v${n}`, ...at }] });
+        r = await call('prompt', { ask: text, redraw: { id: b.id, name: b.name, title: `${root} v${n}` }, remarks: notesOn([b.id]), targets: [{ name: `${b.fid.replace(/-v\d+$/, '')} v${n}`, ...at }] });   // beside it, in its section
         if (r && here === dir + '|' + canvas) { r.targets.forEach(t => addGhost({ ...t, ...at }, s.id)); fit([b, ...ghosts.values()]); }
       } else if (sel.size) r = await call('prompt', { ask: text, part: el ? N.describe(el) : null, edit: [...sel].map(id => ({ id, name: boards.get(id).name })), remarks: notesOn([...sel]) });
       else {
-        const { w, h } = SIZES[size], at = freeRow();
-        r = await call('prompt', { ask: text, targets: Array.from({ length: count }, (_, i) => ({ name: count > 1 ? `${name} ${'abc'[i]}` : name, w, h, x: at.x + i * (w + GAP), y: at.y })) });
-        if (r && here === dir + '|' + canvas) { r.targets.forEach((t, i) => addGhost({ ...t, x: at.x + i * (w + GAP), y: at.y }, s.id)); paintEmpty(); fit([...ghosts.values()]); }
+        // A new request is a new section, at the bottom of the canvas, named after what you asked
+        // for. An empty "Untitled section" (from the design button) is used for it instead.
+        const { w, h } = SIZES[size], local = (i) => ({ x: i * (w + GAP), y: 0 });
+        const named = text.replace(/\s+/g, ' ').replace(/^(.{20,40}?)[,.:;?!] .*$/, '$1').replace(/^(.{1,40})(?: .*)?$/, '$1').replace(/[,.:;]+$/, '');
+        const empty = [...sections.values()].find(x => /^Untitled section/.test(x.title || '') && !inSection(x).length);
+        r = await call('prompt', { ask: text, newSection: named ? named[0].toUpperCase() + named.slice(1) : 'New section', ...(empty ? { canvas: empty.id } : {}), targets: Array.from({ length: count }, (_, i) => ({ name: count > 1 ? `${name} ${'abc'[i]}` : name, w, h, ...local(i) })) });
+        if (r && r.section && here === dir + '|' + canvas) {
+          const sec = addSection({ ...r.section, base: (sections.get(r.section.id) || {}).base || '' });
+          r.targets.forEach((t, i) => addGhost({ ...t, x: sec.x + local(i).x, y: sec.y + local(i).y }, s.id));
+          paintSections(); paintEmpty(); fit([...ghosts.values()].filter(g => g.sec === sec.id));
+        }
       }
       if (!r) return;
-      if (text && /^Untitled design/.test(title)) renameCanvas(text.replace(/\s+/g, ' ').replace(/^(.{20,40}?)[,.:;?!] .*$/, '$1').replace(/^(.{1,40})(?: .*)?$/, '$1').replace(/[,.:;]+$/, ''));   // named after what you asked for
       ask.value = ''; growAsk();
       send(r.text, { body: r.body, detail: r.detail, label: 'Design canvas' });
     } finally { asking = false; }
@@ -413,7 +538,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       if (after == null || after === before) return false;
       b.html = after;
       if (live) live(); else paintFrame(b);
-      const r = await call('save', { ...here, id: b.id, html: after, stamp: b.stamp });
+      const r = await call('save', { dir: here.dir, id: b.id, html: after, stamp: b.stamp });
       if (gone()) return false;
       if (!r || r.stale) {
         if (r) toast('Claude changed this artboard at the same moment, so that edit wasn’t saved. Try it again.');
@@ -445,7 +570,13 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     const after = JSON.parse(JSON.stringify(moves));
     if (record) pushUndo(() => moveBoards(before, { record: false }), () => moveBoards(after, { record: false }));
     paintSelection();
-    return call('move', { moves });
+    const per = new Map();
+    for (const [id, m] of Object.entries(moves)) {
+      const b = boards.get(id), sec = b && sections.get(b.sec); if (!sec) continue;
+      if (!per.has(sec.id)) per.set(sec.id, {});
+      per.get(sec.id)[b.fid] = { ...m, x: m.x - sec.x, y: m.y - sec.y };
+    }
+    return Promise.all([...per].map(([id, mv]) => call('move', { canvas: id, moves: mv })));
   }
   function rename(b) {
     const el = b.el.querySelector('.ds-name');
@@ -474,18 +605,18 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     const made = [];
     for (const id of [...sel]) {
       const b = boards.get(id);
-      const r = await call('add', { name: b.id, html: b.html, at: { ...beside(b), w: b.w, h: b.h } });
+      const r = await call('add', { canvas: b.sec, name: b.fid, html: b.html, at: { ...beside(b), w: b.w, h: b.h } });
       if (r) { made.push(r.id); await refresh(); }
     }
     if (made.length) { select(made); pushUndo(async () => { for (const id of made) await call('remove', { id }); await refresh(); }); }
   }
   async function removeBoards() {
-    const gone = [...sel].map(id => { const { name, html, x, y, w, h } = boards.get(id); return { id, name, html, x, y, w, h }; });
+    const gone = [...sel].map(id => { const { sec, fid, name, html, x, y, w, h } = boards.get(id); return { id, sec, fid, name, html, x, y, w, h }; });
     select([]);
     const notesBack = notes.dropBoards(gone.map(b => b.id));
     for (const b of gone) await call('remove', { id: b.id });
     await refresh();
-    pushUndo(async () => { for (const b of gone) await call('add', { name: b.id, html: b.html, at: { x: b.x, y: b.y, w: b.w, h: b.h } }); await refresh(); notesBack(); });
+    pushUndo(async () => { for (const b of gone) await call('add', { canvas: b.sec, name: b.fid, html: b.html, at: { x: b.x, y: b.y, w: b.w, h: b.h } }); await refresh(); notesBack(); });
   }
   // ── Changing one element ──
   // In the source and in the frame alike, so nothing has to reload.
@@ -608,7 +739,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     compList.themes(null); loadThemes(r.url, first.stories[0].id).then(() => { if (mine === storyRun && key === dir) compList.themes(themes); });
   }
   let placing = false;
-  async function takeStory(id, width, theme) {
+  async function takeStory(id, width, theme, sec = '') {
     if (placing) return null;
     const what = compList.find(id); if (!what) return null;
     const here = dir + '|' + canvas;
@@ -616,14 +747,15 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     try {
       if (themesRun) await themesRun;
       const value = themes && themes.key ? (themes.items.some(i => i.value === theme) ? theme : themes.value) : '';
-      const shot = await call('story', { story: id, width, globals: value ? { key: themes.key, value } : null });
+      const shot = await call('story', { ...(sec ? { canvas: sec } : {}), story: id, width, globals: value ? { key: themes.key, value } : null });
       if (shot) shot.theme = value;
       return shot && here === dir + '|' + canvas ? { what, shot } : null;
     } finally { placing = false; compList.busy(''); }
   }
   async function placeStory(id, at) {
     if (!canvas) return;
-    const b0 = boardAt(at), got = await takeStory(id, b0 ? b0.w : SIZES[size].w);
+    const b0 = boardAt(at), home = b0 ? sections.get(b0.sec) : await sectionFor(at); if (!home) return;
+    const got = await takeStory(id, b0 ? b0.w : SIZES[size].w, undefined, home.id);
     if (!got) return;
     const { what, shot } = got, b = b0 && boards.get(b0.id);
     const w = shot.full ? Math.min(shot.w, b ? b.w : shot.w) : shot.w, pad = 48;
@@ -643,7 +775,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       const W = Math.max(160, w + pad * 2), H = Math.max(160, shot.h + pad * 2), name = N.labelOf({ hasAttribute: (k) => k === 'data-gamut-component', getAttribute: () => what.component.title + ' / ' + what.story.name });
       const blank = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title></title>\n<meta name="artboard" content="width=${W},height=${H}">\n<style>body { margin: 0; background: #fff; color: #111; }</style>\n</head>\n<body>\n</body>\n</html>`;
       const html = N.withNode(blank, [], 'body', (body) => { body.ownerDocument.title = name; put((W - w) / 2, (H - shot.h) / 2)(body); });
-      const r = await call('add', { name, html, at: { x: at.x - W / 2, y: at.y - H / 2 } }); if (!r) return;
+      const r = await call('add', { canvas: home.id, name, html, at: { x: at.x - W / 2, y: at.y - H / 2 } }); if (!r) return;
       await refresh();
       const nb = boards.get(r.id); if (nb) { if (nb.next) nb.pick = last; select([r.id]); }
       pushUndo(async () => { await call('remove', { id: r.id }); await refresh(); });
@@ -651,7 +783,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   }
   async function swapStory(id) {
     const el = nodeEl(), b = node && boards.get(node.board); if (!el) return;
-    const path = N.pathOf(el), tag = el.localName, got = await takeStory(id, b.w, el.getAttribute('data-gamut-theme'));
+    const path = N.pathOf(el), tag = el.localName, got = await takeStory(id, b.w, el.getAttribute('data-gamut-theme'), b.sec);
     if (!got || !el.isConnected) { props.fill(); return; }
     b.pick = (doc) => N.atPath(doc, path, tag);
     if (!(await editSource(b, (h) => N.withNode(h, path, tag, (n) => { comps.fill(n, got.what, got.shot); comps.putStyle(n.ownerDocument, id, got.shot); })))) b.pick = null;
@@ -723,11 +855,12 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     if (!canvas) return;
     const name0 = sources[0].name || 'Icon';
     const b = boardAt(at);
+    const home = b ? sections.get(b.sec) : await sectionFor(at); if (!home) return;   // its files go with it
     const made = [];
     let dx = 0;
     for (const src of sources) {
       let p;
-      try { p = await placeable(src, (name, data) => call('asset', { name, data }).then(r => r && r.src)); }
+      try { p = await placeable(src, (name, data) => call('asset', { canvas: home.id, name, data }).then(r => r && r.src)); }
       catch (e) { toast(e.message); continue; }
       if (!p) continue;
       const k = Math.min(1, b ? (b.w * 0.6) / p.w : 1);
@@ -745,7 +878,7 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       const x0 = (w - (dx - 16)) / 2;
       const body = made.map(m => m.tag(x0 + m.dx, (h - m.h) / 2, m.w, m.h)).join('\n');
       const html = D.page(name0, w, h, body);
-      const r = await call('add', { name: name0, html, at: { x: at.x - w / 2, y: at.y - h / 2 } });
+      const r = await call('add', { canvas: home.id, name: name0, html, at: { x: at.x - w / 2, y: at.y - h / 2 } });
       if (!r) return;
       await refresh();
       const nb = boards.get(r.id); if (nb) nb.pick = itemIn(made[0].gid);
@@ -837,10 +970,28 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   }
   const follow = (body, path) => path.reduce((n, i) => n && n.children[i], body);
   // ── Notes and arrows ──
-  let notesRev = 0, notesSaving = 0;
+  let notesRev = 0, notesSaving = 0, notesSent = new Map();   // section → the JSON of its notes last saved
+  // Notes live in their section's canvas.json: on an artboard by its own id, or on the canvas
+  // itself in the section's coordinates (the section they're in, else the nearest).
+  function notesBySection(list) {
+    const per = new Map([...sections.keys()].map(id => [id, []]));
+    for (const n of list) {
+      if (n.board) { const k = splitKey(n.board); if (per.has(k.sec)) per.get(k.sec).push({ ...n, board: k.id }); continue; }
+      const x = sectionAt(n.kind === 'arrow' ? { x: n.x1, y: n.y1 } : { x: n.x, y: n.y });
+      if (x) per.get(x.id).push(shiftNote(n, -x.x, -x.y));
+    }
+    return new Map([...per].map(([id, l]) => [id, JSON.stringify(l)]));
+  }
   const notes = noteLayer.create($('ds-notes'), {
     boards, boardAt, pushUndo: (back, again) => pushUndo(back, again), changed: () => paintSelection(),
-    async save(list) { notesRev++; notesSaving++; try { await call('notes', { notes: list }); } finally { notesSaving--; } },
+    async save(list) {
+      notesRev++; notesSaving++;
+      try {
+        const now = notesBySection(list), jobs = [];
+        for (const [id, json] of now) if (notesSent.get(id) !== json) { notesSent.set(id, json); jobs.push(call('notes', { canvas: id, notes: JSON.parse(json) })); }
+        await Promise.all(jobs);
+      } finally { notesSaving--; }
+    },
   });
   // What the notes say about these artboards, with the element each one means: the smallest near the arrow's tip.
   const notesOn = (ids) => notes.remarks(ids, (board, points) => {
@@ -937,7 +1088,12 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     else if (D.TOOLS[tool].draws) drag = { kind: 'draw', tool, start: toWorld(e) };
     else {
       const marked = e.target.closest('[data-note]'), p = toWorld(e), grip = e.target.dataset.grip, boardEl = e.target.closest('.ds-board:not(.ds-ghost)'), cur = nodeEl();
-      if (marked) { const id = marked.dataset.note, end = e.target.dataset.end || ''; drag = { kind: 'note', note: notes.start(id, end), click: () => {} }; if (notes.picked() !== id) { select([]); notes.pick(id); } }
+      const secEl = e.target.closest('.ds-section-title'), sec = secEl && sections.get(secEl.parentElement.dataset.section);
+      if (sec) {   // a section's title: drag moves the whole section, a click picks its artboards
+        const ids = inSection(sec).filter(b => boards.has(b.id)).map(b => b.id);
+        drag = { kind: 'section', sec, from: { x: sec.x, y: sec.y }, moving: new Set(ids), ghostsWas: new Map(inSection(sec).filter(g => ghosts.has(g.id)).map(g => [g, { x: g.x, y: g.y }])), click: () => select(ids) };
+      }
+      else if (marked) { const id = marked.dataset.note, end = e.target.dataset.end || ''; drag = { kind: 'note', note: notes.start(id, end), click: () => {} }; if (notes.picked() !== id) { select([]); notes.pick(id); } }
       else if (grip && cur) { drag = { kind: 'node-size', dir: grip, b: boards.get(node.board), el: cur, r: cur.getBoundingClientRect(), style: cur.getAttribute('style') }; }
       else if (e.target.classList.contains('ds-grip')) drag = { kind: 'size', b: boards.get(boardEl.dataset.id), moving: new Set([boardEl.dataset.id]) };
       else {
@@ -1018,6 +1174,13 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
       putBox($('ds-draw'), drag.box); $('ds-draw').className = drag.tool;
       $('ds-draw').firstChild.textContent = line ? (line === 'x' ? drag.box.w : drag.box.h) : drag.tool === 'text' ? drag.box.w : `${drag.box.w} × ${drag.box.h}`;
     }
+    else if (drag.kind === 'section') {
+      const sec = drag.sec;
+      sec.x = Math.round(drag.from.x + dx); sec.y = Math.round(drag.from.y + dy);
+      for (const id of drag.moving) { const b = boards.get(id); if (!b) continue; b.x = Math.round(drag.was[id].x + dx); b.y = Math.round(drag.was[id].y + dy); placeEl(b); }
+      for (const [g, w] of drag.ghostsWas) { g.x = Math.round(w.x + dx); g.y = Math.round(w.y + dy); placeEl(g); }
+      paintSections();
+    }
     else if (drag.kind === 'move') {
       const was = Object.values(drag.was), x = Math.min(...was.map(r => r.x)), y = Math.min(...was.map(r => r.y));
       const box = { x: x + dx, y: y + dy, w: Math.max(...was.map(r => r.x + r.w)) - x, h: Math.max(...was.map(r => r.y + r.h)) - y };
@@ -1077,6 +1240,15 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     }
     if (!d.on) { if (d.click && !cancelled) d.click(); return; }
     if (d.kind === 'note') { d.note.end(cancelled); return; }
+    if (d.kind === 'section') {
+      const to = { x: d.sec.x, y: d.sec.y };
+      d.sec.x = d.from.x; d.sec.y = d.from.y;   // moveSectionTo moves it (and its artboards) from where it was
+      for (const id of d.moving) { const b = boards.get(id); if (b) { b.x = d.was[id].x; b.y = d.was[id].y; } }
+      for (const [g, w] of d.ghostsWas) { g.x = w.x; g.y = w.y; }
+      if (cancelled) { for (const b of inSection(d.sec)) placeEl(b); paintSections(); return; }
+      moveSectionTo(d.sec, to);
+      return;
+    }
     if (d.kind === 'move' || d.kind === 'size') {
       const moves = {};
       for (const id of d.moving) { const b = boards.get(id), f = d.was[id]; if (b) moves[id] = d.kind === 'size' ? { x: b.x, y: b.y, w: b.w, h: b.h, from: f } : { x: b.x, y: b.y, from: { x: f.x, y: f.y } }; }
@@ -1098,7 +1270,14 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
   view.addEventListener('pointercancel', () => drop(true));
   view.addEventListener('pointerleave', () => { cancelAnimationFrame(hoverAt); hover(null); });
   view.addEventListener('dblclick', (e) => {
-    if (inDock(e) || tool !== 'move' || e.target.closest('button, .ds-name, .ds-grip')) return;
+    if (inDock(e)) return;
+    // The view holds the pointer from the press, so the double-click lands on it, not on the
+    // name under it: rename what's actually there.
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const secTitle = under && under.closest('.ds-section-title'), boardName = under && under.closest('.ds-board .ds-name');
+    if (secTitle) { const sec = sections.get(secTitle.parentElement.dataset.section); if (sec) renameSection(sec); return; }
+    if (boardName) { const b = boards.get(boardName.parentElement.dataset.id); if (b) rename(b); return; }
+    if (tool !== 'move' || e.target.closest('button, .ds-name, .ds-grip')) return;
     const marked = e.target.closest('[data-note]'); if (marked) { notes.edit(marked.dataset.note); return; }
     const hit = hitAt(toWorld(e));
     if (hit && N.hasText(hit.el)) type(hit.b, hit.el);
@@ -1162,10 +1341,10 @@ function init({ getSession, send, toast, isShown, picker = () => null, openStory
     try {
       await settled();   // what you just changed is in it
       if (here !== dir + '|' + canvas) return;
-      const list = [...sel].map(id => boards.get(id)).filter(Boolean).sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, name, w, h, html }) => ({ id, name, w, h, html, shown: frameHtml(html) }));
+      const list = [...sel].map(id => boards.get(id)).filter(Boolean).sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, name, w, h, html, base: from }) => ({ id, name, w, h, html, base: from, shown: frameHtml(html, from) }));
       let part = null;
       if (el && el.isConnected) { const b = el.getBoundingClientRect(); part = { label: N.labelOf(el), path: N.pathOf(el), tag: el.localName, rect: { x: b.left, y: b.top, width: b.width, height: b.height } }; }
-      if (list.length) await exporter.run(got.pick, { boards: list, part, base, call, toast });
+      if (list.length) await exporter.run(got.pick, { boards: list, part, base: list[0].base, call, toast });
     } catch (e) { console.warn('[design] export', e); toast(`That couldn’t be exported: ${e.message}`); }
     finally { exportBtn.classList.remove('busy'); exportBtn.textContent = 'Export'; }
   }

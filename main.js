@@ -7168,8 +7168,12 @@ function startSlidersWatch(dir) {
 // call, so one that outlives a project switch can't land in the wrong project.
 let designCapturing = false;
 const DESIGN_OPS = {
-  list: async (d) => ({ canvases: await designs.listCanvases(d) }),
+  // One canvas per project, made of sections (src/design/store.js): `list` names that canvas,
+  // `all` reads every section, and a section is what the other ops call `canvas`.
+  list: async (d) => ({ canvases: await designs.overview(d) }),
+  all: async (d, r) => ({ sections: (await designs.readAll(d, r.known || {})).map(c => ({ ...c, base: require('url').pathToFileURL(c.dir + path.sep).href })) }),
   create: async (d, r) => ({ id: await designs.createCanvas(d, r.title) }),
+  moveSection: async (d, r) => { await designs.moveSection(d, r.canvas, r.to || {}); return {}; },
   rename: async (d, r) => { await designs.renameCanvas(d, r.canvas, r.title); return {}; },
   read: async (d, r) => { const c = await designs.readCanvas(d, r.canvas, r.known || {}); return { ...c, base: require('url').pathToFileURL(c.dir + path.sep).href }; },
   notes: async (d, r) => { await designs.saveNotes(d, r.canvas, r.notes); return {}; },
@@ -7180,7 +7184,18 @@ const DESIGN_OPS = {
   asset: async (d, r) => { await designs.writeAssets(d, r.canvas, 'placed', { [r.name]: Buffer.from(r.data) }); return { src: 'assets/placed/' + r.name }; },
   // New artboards' files are named before the agent writes them, so their places can be shown waiting.
   prompt: async (d, r) => {
+    // A new request is a new section, made here so its artboards can be shown waiting in it.
+    // An empty "Untitled section" (from the design button) is used, and renamed, instead.
+    let section = null;
+    if (r.newSection) {
+      const title = String(r.newSection).trim() || 'Untitled section';
+      if (r.canvas) await designs.renameCanvas(d, r.canvas, title);
+      else r = { ...r, canvas: await designs.createCanvas(d, title) };
+      const at = (await designs.readSections(d))[r.canvas] || { x: 0, y: 0 };
+      section = { id: r.canvas, title, x: at.x, y: at.y };
+    }
     const dir = designs.dirOf(d, r.canvas);
+    const edit = (r.edit || []).map(e => ({ ...e, file: designs.boardFile(d, e.sec || r.canvas, e.id) }));
     const targets = [];
     for (const t of r.targets || []) {
       let id = await designs.freeBoardId(d, r.canvas, t.name);
@@ -7188,7 +7203,7 @@ const DESIGN_OPS = {
       targets.push({ id, w: t.w, h: t.h });
       await designs.moveBoards(d, r.canvas, { [id]: { x: t.x, y: t.y } });
     }
-    return { targets, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit: r.edit || [], part: r.part || null, redraw: r.redraw || null, remarks: r.remarks || [] }) };
+    return { targets, section, canvas: r.canvas, ...designs.composePrompt({ agentPath, dir, ask: r.ask, targets, edit, part: r.part || null, redraw: r.redraw ? { ...r.redraw, file: designs.boardFile(d, r.redraw.sec || r.canvas, r.redraw.id) } : null, remarks: r.remarks || [] }) };
   },
   capture: async (d, r) => captureToCanvas(d, r),
   tokens: async (d) => designTokens(d).then(({ tokens, fonts }) => ({ tokens, fonts: fonts.map(f => f.family) })),
@@ -7215,9 +7230,9 @@ const DESIGN_OPS = {
   build: async (d, r) => {
     const boards = [];
     for (const b of (r.boards || []).slice(0, 12)) {
-      const file = designs.boardFile(d, r.canvas, b.id);
+      const sec = b.sec || r.canvas, file = designs.boardFile(d, sec, b.id);
       const html = await fsp.readFile(file, 'utf8');
-      boards.push({ name: String(b.name), file, w: Math.round(b.w), h: Math.round(b.h), source: designs.sourceOf(html), parts: designs.componentsOf(html), image: await pictureOfBoard(file, b, `${r.canvas}-${b.id}`).catch((e) => { console.warn('[design] picture', e.message); return ''; }) });
+      boards.push({ name: String(b.name), file, w: Math.round(b.w), h: Math.round(b.h), source: designs.sourceOf(html), parts: designs.componentsOf(html), image: await pictureOfBoard(file, b, `${sec}-${b.id}`).catch((e) => { console.warn('[design] picture', e.message); return ''; }) });
     }
     const parts = [...new Set(boards.flatMap(b => b.parts))];
     return { images: boards.map(b => b.image).filter(Boolean), ...designs.composeBuild({ components: parts,  ask: String(r.ask || ''), boards, part: r.part || null, remarks: r.remarks || [], agentPath }) };
@@ -7246,7 +7261,7 @@ const DESIGN_OPS = {
     return { folder: path.basename(designExportDir), paths: names.map(n => { let f = exportName(n) + '.' + format; for (let i = 2; had.has(f.toLowerCase()); i++) f = `${exportName(n)} ${i}.${format}`; had.add(f.toLowerCase()); return path.join(designExportDir, f); }) };
   },
   exportSave: async (d, { canvas, format, scale, paths, boards, rect, texts }) => {
-    const files = boards.map(b => ({ ...b, file: designs.boardFile(d, canvas, b.id) }));
+    const files = boards.map(b => ({ ...b, file: designs.boardFile(d, b.sec || canvas, b.id) }));
     if (format === 'pdf') await fsp.writeFile(paths[0], await pdfOfBoards(files));
     else for (let i = 0; i < files.length; i++) await fsp.writeFile(paths[i], texts ? texts[i] : await pngOfBoard(files[i].file, files[i], { rect, scale }));
     return {};
@@ -7268,7 +7283,7 @@ const DESIGN_OPS = {
   },
   copyOut: async (d, { canvas, text, board, rect, scale }) => {
     if (text) clipboard.writeText(text);
-    else clipboard.writeImage(nativeImage.createFromBuffer(await pngOfBoard(designs.boardFile(d, canvas, board.id), board, { rect, scale })));
+    else clipboard.writeImage(nativeImage.createFromBuffer(await pngOfBoard(designs.boardFile(d, board.sec || canvas, board.id), board, { rect, scale })));
     return {};
   },
 };
@@ -7278,8 +7293,7 @@ ipcMain.handle(IPC.DESIGN, async (_, r = {}) => {
     if (r.op === 'overview') {
       if (!r.dir) return {};
       await fsp.access(r.dir);   // a share that isn't answering isn't a project without canvases
-      const list = await designs.listCanvases(r.dir);
-      return { canvases: await Promise.all(list.map(async c => ({ ...c, print: await designs.fingerprint(r.dir, c.id).catch(() => '') }))) };
+      return { canvases: await designs.overview(r.dir) };
     }
     if (!r.dir && r.op === 'list') r = { ...r, dir: currentProjectDir };
     if (!r.dir || r.dir !== currentProjectDir) return r.op === 'list' ? { dir: currentProjectDir, canvases: [] } : { error: 'That project isn’t open any more.' };

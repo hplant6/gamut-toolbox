@@ -1,8 +1,12 @@
 // Design canvas — main-process side (docs/design-canvas.md).
 //
-//   <project>/designs/<canvas>/canvas.json      title + where each artboard sits — Gamut's file
-//   <project>/designs/<canvas>/<artboard>.html  one artboard, a whole HTML page — written by agents
-//   <project>/designs/<canvas>/assets/…         images, icons, styles the artboards use
+// A project has ONE canvas, made of sections (Figma-style boxes, one per request). Each section
+// is a folder:
+//   <project>/designs/sections.json              where each section sits on the canvas — Gamut's file
+//   <project>/designs/<section>/canvas.json      its title + where each artboard sits in it — Gamut's
+//   <project>/designs/<section>/<artboard>.html  one artboard, a whole HTML page — written by agents
+//   <project>/designs/<section>/assets/…         images, icons, styles the artboards use
+// (Sections were separate canvases before 1.35, which is why the code calls a section `canvas`.)
 //
 // The split keeps agents and the app off each other's files: an agent makes an artboard by
 // writing its .html and nothing else; its name is the <title>, its size the "artboard" meta tag.
@@ -16,6 +20,9 @@ const path = require('path');
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 const GAP = 96;            // between artboards in a row
 const ROW_GAP = 200;       // between rows: room for the names when zoomed well out
+const SECTION_PAD = 120;   // inside a section's box, around its artboards
+const SECTION_GAP = 360;   // between one section's box and the next one down
+const ALL = '_all';        // the project's one canvas, as the app's tabs know it (not a folder: ID_RE refuses it)
 const DEFAULT = { w: 1440, h: 900 };
 const MAX_HTML = 8 * 1024 * 1024;
 const SIZES = {
@@ -34,6 +41,8 @@ function boardFile(projectDir, canvas, id) {
   if (!ID_RE.test(String(id))) throw new Error('Bad artboard name');
   return path.join(dirOf(projectDir, canvas), id + '.html');
 }
+// A folder's name as a title, for sections nobody named: "chat-history" → "Chat history".
+const titleOf = (id) => { const t = String(id).replace(/[-_]+/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const slug = (s, fallback) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '') || fallback;
 
 // Written whole, then moved into place: a reader never sees half a file.
@@ -86,6 +95,72 @@ function editLayout(dir, change) {
   return next;
 }
 
+// ── Sections: where each sits on the project's canvas ──
+const sectionsFile = (projectDir) => path.join(rootOf(projectDir), 'sections.json');
+async function readSections(projectDir) {
+  try { const raw = JSON.parse(await fsp.readFile(sectionsFile(projectDir), 'utf8')); return raw.sections && typeof raw.sections === 'object' ? raw.sections : {}; }
+  catch (_) { return {}; }
+}
+function editSections(projectDir, change) {
+  const file = sectionsFile(projectDir);
+  const next = (locks.get(file) || Promise.resolve()).catch(() => {}).then(async () => {
+    const all = await readSections(projectDir);
+    change(all);
+    await fsp.mkdir(rootOf(projectDir), { recursive: true });
+    await writeAtomic(file, JSON.stringify({ sections: all }, null, 2) + '\n');
+    return all;
+  });
+  locks.set(file, next);
+  return next;
+}
+const moveSection = (projectDir, id, at) => { dirOf(projectDir, id); return editSections(projectDir, (all) => { all[id] = { x: Math.round(+at.x || 0), y: Math.round(+at.y || 0) }; }); };
+// A section's box on the canvas: around its artboards (in its own coordinates, moved by `at`).
+function boxOf(boards, at) {
+  if (!boards.length) return { x: at.x - SECTION_PAD, y: at.y - SECTION_PAD, w: DEFAULT.w + SECTION_PAD * 2, h: DEFAULT.h + SECTION_PAD * 2 };   // as if a desktop artboard sat at its 0, 0
+  const x0 = Math.min(...boards.map(b => b.x)), y0 = Math.min(...boards.map(b => b.y));
+  const x1 = Math.max(...boards.map(b => b.x + b.w)), y1 = Math.max(...boards.map(b => b.y + b.h));
+  return { x: at.x + x0 - SECTION_PAD, y: at.y + y0 - SECTION_PAD, w: x1 - x0 + SECTION_PAD * 2, h: y1 - y0 + SECTION_PAD * 2 };
+}
+// Sections with no place yet (new folders, or every canvas from before sections) go down the
+// canvas below the others, oldest first, so the newest request ends up at the bottom.
+function placeSections(list, at) {
+  const placed = list.filter(c => at[c.id]), fresh = list.filter(c => !at[c.id]).sort((a, b) => a.born - b.born);
+  if (!fresh.length) return [];
+  const boxes = placed.map(c => boxOf(c.boards, at[c.id]));
+  let left = boxes.length ? Math.min(...boxes.map(b => b.x)) : 0;
+  let y = boxes.length ? Math.max(...boxes.map(b => b.y + b.h)) + SECTION_GAP : 0;
+  for (const c of fresh) {
+    const own = boxOf(c.boards, { x: 0, y: 0 });   // where its box would be at 0, 0
+    at[c.id] = { x: left - own.x, y: y - own.y };
+    y += own.h + SECTION_GAP;
+  }
+  return fresh.map(c => c.id);
+}
+// Every section of the project, placed. `known`: { "<section>/<artboard>": stamp } already held.
+async function readAll(projectDir, known = {}) {
+  const list = [];
+  for (const c of await listCanvases(projectDir)) {
+    const mine = {};
+    for (const [k, v] of Object.entries(known)) if (k.startsWith(c.id + '/')) mine[k.slice(c.id.length + 1)] = v;
+    try {
+      const r = await readCanvas(projectDir, c.id, mine);
+      list.push({ ...r, born: c.born });
+    } catch (_) { /* gone meanwhile */ }
+  }
+  const at = await readSections(projectDir);
+  const fresh = placeSections(list, at);
+  if (fresh.length) await editSections(projectDir, (all) => { for (const id of fresh) if (!all[id]) all[id] = at[id]; });
+  return list.map(({ born, ...c }) => ({ ...c, x: at[c.id].x, y: at[c.id].y }));
+}
+// The project's canvas, for its tab: one entry, or none when there are no sections yet.
+async function overview(projectDir) {
+  const list = await listCanvases(projectDir);
+  if (!list.length) return [];
+  const prints = [];
+  for (const c of list) prints.push(c.id + '=' + await fingerprint(projectDir, c.id).catch(() => ''));
+  return [{ id: ALL, title: 'Designs', boards: list.reduce((n, c) => n + c.boards, 0), mtime: Math.max(...list.map(c => c.mtime)), print: prints.sort().join('|'), sections: list.length }];
+}
+
 async function listCanvases(projectDir) {
   if (!projectDir) return [];
   let names = [];
@@ -95,8 +170,8 @@ async function listCanvases(projectDir) {
     const dir = dirOf(projectDir, id);
     let files; try { files = await fsp.readdir(dir); } catch (_) { continue; }
     if (!files.includes('canvas.json') && !files.some(f => f.endsWith('.html'))) continue;   // someone else's folder
-    let mtime = 0; try { mtime = (await fsp.stat(dir)).mtimeMs; } catch (_) {}
-    out.push({ id, title: (await readLayout(dir)).title || id.replace(/[-_]+/g, ' '), boards: files.filter(f => f.endsWith('.html')).length, mtime });
+    let mtime = 0, born = 0; try { const st = await fsp.stat(dir); mtime = st.mtimeMs; born = st.birthtimeMs || st.ctimeMs || mtime; } catch (_) {}
+    out.push({ id, title: (await readLayout(dir)).title || titleOf(id), boards: files.filter(f => f.endsWith('.html')).length, mtime, born });
   }
   return out.sort((a, b) => b.mtime - a.mtime);
 }
@@ -108,7 +183,8 @@ async function createCanvas(projectDir, title) {
   for (let n = 1; ; n++) {
     const id = n === 1 ? base : `${base}-${n}`;
     try { await fsp.mkdir(dirOf(projectDir, id)); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
-    await editLayout(dirOf(projectDir, id), (l) => { l.title = String(title || '').trim() || 'Canvas'; });
+    await editLayout(dirOf(projectDir, id), (l) => { l.title = String(title || '').trim() || 'Untitled section'; });
+    await readAll(projectDir);   // gives it its place: under the others
     return id;
   }
 }
@@ -153,7 +229,7 @@ async function readCanvas(projectDir, canvas, known = {}) {
     placeNew(boards, fresh);
     await editLayout(dir, (l) => { for (const b of fresh) if (!l.boards[b.id]) l.boards[b.id] = { x: b.x, y: b.y }; });
   }
-  return { id: canvas, title: layout.title || canvas.replace(/[-_]+/g, ' '), dir, boards, notes: layout.notes || [] };
+  return { id: canvas, title: layout.title || titleOf(canvas), dir, boards, notes: layout.notes || [] };
 }
 
 // { id: { x, y, w?, h? } } — w/h only once you've resized it by hand (they win over the HTML's).
@@ -228,18 +304,19 @@ const RULES = [
   'Use real, specific copy, never lorem ipsum, and don\'t invent facts about the product. Structure it with semantic elements and flex/grid, and give the main parts clear class names: the user edits these by hand and they may become the real code.',
   'Elements with `data-gamut-component` are the project\'s own components, placed from its Storybook; each one\'s styles are in its `<style data-gamut-story>`. You can move them and change their words. Don\'t redraw them or edit that sheet: restyle one only when asked, with inline styles.',
   'Leave elements with a `data-gamut-item` attribute where they are: the user placed them by hand.',
-  'Write only the `.html` files. `canvas.json` is Gamut\'s (it places new artboards itself).',
+  'Write only the `.html` files. `canvas.json` and `sections.json` are Gamut\'s (it places new artboards and sections itself).',
+  'Never delete, rename or overwrite artboards from earlier requests: they\'re the user\'s record of the work.',
 ];
 function agentLines(projectDir, shellPath = (p) => p) {
   const dir = rootOf(projectDir), sh = shellPath(dir);
   return [
     '',
     '### Design canvas',
-    'Gamut Toolbox has design canvases: each a set of artboards, shown in the project\'s tab. When the user asks for a mockup, a design, layout ideas or variations (rather than working code), put them there instead of building UI in the project: write each as a file at',
+    'Gamut Toolbox has a design canvas for this project, shown in its tab: artboards grouped into sections, one section per request. When the user asks for a mockup, a design, layout ideas or variations (rather than working code), put them there instead of building UI in the project: write each as a file at',
     '',
-    `\`${path.join(dir, '<canvas>', '<artboard>.html')}\`${sh !== dir ? ` (\`${sh}/<canvas>/<artboard>.html\` from a shell)` : ''}`,
+    `\`${path.join(dir, '<section>', '<artboard>.html')}\`${sh !== dir ? ` (\`${sh}/<section>/<artboard>.html\` from a shell)` : ''}`,
     '',
-    'It appears as soon as the file is written; changing a design means editing its file. Add to the canvas the work belongs to, or make a new folder for a new subject. Make variations differ in idea, not just colour. Elements marked `data-gamut-shape` were drawn by the user by hand: keep what they say about size and place, and when asked to finish the design, turn them into the real thing. The user can pin notes and arrows over a design; they\'re in the canvas\'s `canvas.json` under `notes` (`board` is the artboard; an arrow points from x1, y1 to x2, y2). Read them when the user mentions their notes.',
+    'It appears as soon as the file is written. A new request gets a new section: a new folder, named for the request in a few lowercase words with dashes (it becomes the section\'s title). Asked to change a mockup that exists, edit its file in place; make a new artboard, in the same section and beside the old one, only when the change is substantial (a different layout or idea, not an adjustment). Never delete, rename or overwrite artboards from earlier requests. Make variations differ in idea, not just colour. Elements marked `data-gamut-shape` were drawn by the user by hand: keep what they say about size and place, and when asked to finish the design, turn them into the real thing. The user can pin notes and arrows over a design; they\'re in the canvas\'s `canvas.json` under `notes` (`board` is the artboard; an arrow points from x1, y1 to x2, y2). Read them when the user mentions their notes.',
     '',
     ...RULES.map(r => '- ' + r),
   ];
@@ -260,14 +337,15 @@ function remarkLines(remarks, many) {
 // `edit`: artboards to change ({ id, name }); `part`: only this element of it ({ label, selector, html });
 // `redraw`: the new artboard is another version of this one ({ id, name, title }); `remarks`: the user's notes on them.
 function composePrompt({ dir, ask, targets = [], edit = [], part = null, redraw = null, remarks = [], agentPath = (p) => p }) {
-  const list = (a) => a.map(t => `- \`${agentPath(path.join(dir, t.id + '.html'))}\`${t.w ? ` (${t.w}×${t.h})` : ` ("${t.name}")`}`).join('\n');
+  const list = (a) => a.map(t => `- \`${agentPath(t.file || path.join(dir, t.id + '.html'))}\`${t.w ? ` (${t.w}×${t.h})` : ` ("${t.name}")`}`).join('\n');
   const lines = [];
   if (edit.length && part) {
     lines.push(`Change only one element of this artboard on the Gamut design canvas: "${part.label}".`, list(edit),
       '', `It's the one matching \`${part.selector}\` (inside \`<body>\`), which starts:`, '', '```html', part.html.replace(/`{3,}/g, ''), '```',
       '', 'Edit the file in place. Change that element and what\'s inside it, and nothing else on the artboard: if a style rule is shared with other elements, don\'t edit it, give this one its own.');
   } else if (edit.length) {
-    lines.push(`Change ${edit.length === 1 ? 'this artboard' : 'these artboards'} on the Gamut design canvas. Edit the file${edit.length === 1 ? '' : 's'} in place, and leave everything the request doesn't touch as it is:`, list(edit));
+    lines.push(`Change ${edit.length === 1 ? 'this artboard' : 'these artboards'} on the Gamut design canvas. Edit the file${edit.length === 1 ? '' : 's'} in place, and leave everything the request doesn't touch as it is:`, list(edit),
+      '', 'If the request is substantial (a different layout or idea, not an adjustment), write the result as a new artboard in the same folder instead, and leave the original as it is so the two can be compared.');
   } else if (redraw) {
     lines.push('Draw a new version of this artboard on the Gamut design canvas:', list([redraw]), '', 'Write it as a new file, and leave the first one as it is so they can be compared:', list(targets), '', `Title it "${redraw.title}".`, '',
       remarks.length || ask.trim() ? 'Start from the first one. Do what\'s asked, carry it through wherever else it applies, and keep everything it doesn\'t touch. Where a note is a question or leaves room, choose, and say what you chose.'
@@ -309,6 +387,7 @@ function composeBuild({ ask, boards, part = null, components = [], remarks = [],
 }
 
 module.exports = {
+  ALL, SECTION_PAD, SECTION_GAP, readSections, moveSection, readAll, overview, boxOf, placeSections,
   composeBuild, saveNotes, sourceOf, componentsOf,
   SIZES, GAP, ROW_GAP, ID_RE, slug, rootOf, dirOf, boardFile, metaOf, listCanvases, createCanvas, renameCanvas, readCanvas,
   moveBoards, saveBoard, addBoard, freeBoardId, writeAssets, fingerprint, agentLines, composePrompt,
