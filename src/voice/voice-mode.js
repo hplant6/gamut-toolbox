@@ -312,8 +312,16 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
   const toolPanels = [...document.querySelectorAll('.tool-panel')].filter(p => p.querySelector('.tp-foot .chip-editor'));
   const strip = document.createElement('div');
   strip.className = 'vp-dock';
-  const controls = document.createElement('div');   // Stop / Clear / mute, from the composer's footer
+  const controls = document.createElement('div');   // Stop / Clear / mute / voice off, from the composer's footer
   controls.className = 'vp-dock-ctl';
+  // In a tool, voice mode looks like it does in the chat: the panel takes the instruction box's
+  // place, and its buttons sit in the send bar beside Send. The composer's voice button stays
+  // where it is, so the tool gets its own way out of voice mode.
+  const offBtn = document.createElement('button');
+  offBtn.type = 'button'; offBtn.className = 'vp-foot vp-fbtn active'; offBtn.id = 'vp-dock-off';
+  offBtn.title = 'Back to typing'; offBtn.setAttribute('aria-label', 'Back to typing');
+  offBtn.innerHTML = btn.innerHTML;
+  offBtn.addEventListener('click', () => { if (on) exit(); });
   const homes = [panel, stopBtn, clearBtn, muteBtn].map((el) => {   // where each goes back to
     const mark = document.createComment('voice mode');
     el.before(mark);
@@ -385,11 +393,13 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
     const was = dock;
     dock = open ? makeDock(open) : null;
     closeVoiceMenu(); closeVolume(); closeFigma();
+    if (was) was.foot.classList.remove('vp-docked');
     if (dock) {
       strip.append(panel);
-      controls.append(stopBtn, clearBtn, muteBtn);
-      panel.append(controls);
-      (dock.sendBtn.closest('#pick-panel-btns, .pp-btns') || dock.foot.lastElementChild).before(strip);
+      controls.append(stopBtn, clearBtn, muteBtn, offBtn);
+      dock.editor.before(strip);                     // where the instruction box was (hidden by .vp-docked)
+      dock.sendBtn.before(controls);                 // the send bar: Cancel · Stop · Clear · mute · voice off · Send
+      dock.foot.classList.add('vp-docked');
     } else {
       for (const { el, mark } of homes) mark.after(el);
       controls.remove(); strip.remove();

@@ -4232,6 +4232,7 @@ html, body {
 #ui-input-area.voice-on #btn-ui-send { display: none !important; }
 #ui-input-area.voice-on { max-height: none; background: var(--spec-black); }   /* voice mode on the theme's darkest shade (Shade 8) */
 /* Voice picker — the permission-mode pill's look, menu opening upward */
+#vp-voice, #vp-voice-menu { display: none !important; }   /* one voice now (voices.js): the wrap stays as the footer spacer */
 #vp-voice-wrap { position: relative; flex-shrink: 0; align-self: center; margin-right: auto; }
 #vp-voice {
   display: flex; align-items: center; gap: 8px;
@@ -4341,24 +4342,25 @@ html, body {
 /* In a page tool: the same panel as a short strip between the tool's instruction and its Send
    bar. What you say goes into the instruction, so only the phrase in progress shows here. */
 .tp-voice-btn.active { color: var(--spec-text); background: var(--spec-structural); }
-.vp-dock { background: var(--spec-black); border-top: 1px solid var(--spec-structural); }
+.vp-dock { background: var(--spec-black); }
+/* Voice mode in a tool (voice-mode.js syncDock): the panel replaces the instruction box, as it
+   replaces the chat's text box, and its buttons join the send bar like the chat's footer. */
+.tp-foot.vp-docked > .chip-editor, .tp-foot.vp-docked > .tp-resize { display: none !important; }
 .vp-dock #voice-panel:not([hidden]) {
   display: flex; flex-direction: column; align-items: center;
-  position: relative; height: 136px; box-sizing: border-box; padding: 26px 14px 0;   /* the label's row, the ring, then two lines of what you're saying */
+  position: relative; height: 260px; box-sizing: border-box; padding: 34px 14px 0;
 }
-.vp-dock .vp-stage { height: 64px; }
-.vp-dock .vp-ring { width: 48px; min-width: 48px; height: 48px; }
 .vp-dock .vp-attach { display: none; }
 .vp-dock #voice-panel > .vp-heard {
-  position: absolute; bottom: 10px; left: 44px; right: 44px; width: auto; max-width: none; height: auto; max-height: 40px;
+  position: absolute; bottom: 14px; left: 44px; right: 44px; width: auto; max-width: none; height: auto; max-height: 44px;
   justify-content: flex-end; pointer-events: none; -webkit-mask-image: none; mask-image: none;
 }
 .vp-dock #voice-panel:has(.vp-draft) > #vp-mic { visibility: hidden; }   /* its corner, while you're talking */
-.vp-dock #voice-panel > .vp-label { max-width: calc(100% - 130px); }
-#voice-panel > .vp-dock-ctl { position: absolute; top: 6px; right: 8px; z-index: 2; display: flex; gap: 4px; }
-.vp-dock-ctl .vp-fbtn { height: 26px; border-radius: 6px; }
-.vp-dock-ctl .vp-fbtn:not(.vp-fbtn-text) { width: 26px; }
-.vp-dock-ctl .vp-fbtn-text { padding: 0 10px; }
+.vp-dock-ctl { display: flex; align-items: stretch; gap: 2px; flex: 0 0 auto; }
+.vp-dock-ctl .vp-fbtn { flex: 0 0 auto; height: auto; border-radius: 0; }
+.vp-dock-ctl .vp-fbtn:not(.vp-fbtn-text) { width: 40px; aspect-ratio: auto; }
+.vp-dock-ctl .vp-fbtn-text { padding: 0 14px; }
+.vp-dock-ctl #vp-dock-off.active { color: var(--spec-text); background: var(--spec-structural); }
 /* A file dragged over voice mode: the panel says it will take it */
 #ui-input-area.voice-on.drag-over #voice-panel { outline: 1.5px dashed color-mix(in srgb, var(--spec-graph-2, var(--spec-accent)) 70%, transparent); outline-offset: -6px; }
 /* Images dropped in, waiting to go with the next send */

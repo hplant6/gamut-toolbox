@@ -127,13 +127,10 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
   }
 
   function voiceFor(projectId) {
-    if (!projectId) return voiceById(settings.voice);
-    return voiceById(settings.projectVoices[projectId] || hashVoice(projectId));
+    return voiceById();   // one voice for everything (voices.js)
   }
   function setProjectVoice(projectId, voiceId) {
-    if (!projectId) { settings.voice = voiceId; saveSettings(settings); return; }
-    settings.projectVoices = { ...settings.projectVoices, [projectId]: voiceId };
-    saveSettings(settings);
+    // nothing to choose any more
   }
 
   // Queue a line, if spoken updates are on (force: the Test button / voice mode).
@@ -262,11 +259,6 @@ function init({ wireModal, enhanceSelect, getApiKey = () => '', describe = () =>
     statusEl = $('voice-status');
     $('voice-close')?.addEventListener('click', () => modalCtl.close());
 
-    const sel = $('voice-default');
-    sel.innerHTML = VOICES.map(v => `<option value="${v.id}">${v.name} — ${v.desc}</option>`).join('');
-    sel.value = settings.voice;
-    if (enhanceSelect) { enhanceSelect(sel); sel.closest('.ct-select')?.classList.add('ua-ct'); }
-    sel.addEventListener('change', () => { settings.voice = sel.value; saveSettings(settings); sample(); });
 
     const micSel = $('voice-mic');
     if (enhanceSelect) { enhanceSelect(micSel); micSel.closest('.ct-select')?.classList.add('ua-ct'); }
