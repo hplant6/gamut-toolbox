@@ -7623,6 +7623,30 @@ function renderTabs() {
 createTab('');
 document.getElementById('btn-new-tab')?.addEventListener('click', () => createTab(''));
 
+// Browser tabs belong to a project: leaving one saves its tabs (each tab's address and
+// title, plus which was active), arriving puts that project's set back. Blank tabs and
+// sign-in hand-offs aren't kept — they'd reopen as nothing.
+function browserTabsSnapshot() {
+  const keep = tabs.filter(t => t.url && t.url !== 'about:blank' && !isTransientUrl(t.url));
+  return {
+    tabs: keep.map(t => ({ url: t.url, title: t.title })),
+    // The active tab blank (or a hand-off): one past the end = a fresh blank tab there.
+    active: (i => i < 0 ? keep.length : i)(keep.findIndex(t => t.id === activeTabId)),
+    transient: tabs.some(t => t.url && isTransientUrl(t.url)),
+  };
+}
+// Replace the tab strip with a saved set. Doesn't load anything: the caller decides when
+// the page loads (a project switch waits until it has a last look at the old one).
+function loadBrowserTabs(saved) {
+  const list = (saved && Array.isArray(saved.tabs)) ? saved.tabs.filter(t => t && t.url) : [];
+  tabs = list.map(t => ({ id: nextTabId++, url: t.url, title: t.title || 'New Tab' }));
+  const want = Math.max(0, (saved && saved.active) | 0);
+  if (!tabs.length || want >= tabs.length) tabs.push({ id: nextTabId++, url: '', title: 'New Tab' });
+  const i = Math.min(want, tabs.length - 1);
+  switchTab(tabs[i].id, false);
+  return tabs[i];
+}
+
 // ── Address-bar suggestions (history + running localhost servers) ──
 (function initAddrSuggest() {
   const box = document.getElementById('addr-suggest');
@@ -13562,7 +13586,13 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     if (!entry) return;
     const leaving = getActiveId();
     const switching = leaving !== entry.id;
-    if (switching && leaving) rememberBrowserUrl(leaving);   // each project returns to its own page
+    // Each project keeps its own Browser tabs. Note what the old one is showing before
+    // the swap: the switch takes a last look at it (preview) before loading the new page.
+    const showingPort = switching && leaving ? browserLocalPort() : 0;
+    if (switching && leaving) {
+      rememberBrowserTabs(leaving);
+      loadBrowserTabs(savedBrowserTabs(entry));
+    }
     setActiveId(entry.id);
     projectTabs?.opened(entry.id);   // only projects you open get a tab
     // Send who we are, not just where: branch-scoped projects share rootDir with the
@@ -13572,9 +13602,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     updateChip();
     if (typeof onProjectChanged === 'function') onProjectChanged();   // swap the visible session tabs to this project
     if (window.__slidersProjectChanged) window.__slidersProjectChanged();   // pinned Sliders panel follows too
-    // Nothing of its own to show yet (a new project): the Browser's empty screen, not the page of the one you left.
-    if (switching && leaving && !entry.lastUrl && !(entry.servers || []).length) ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'about:blank');
-    if (switching) switchProjectServers(leaving, entry.id);   // servers + Storybook follow the project
+    if (switching) switchProjectServers(leaving, entry.id, showingPort);   // page, servers + Storybook follow the project
     companionDesk();   // the phone's desktop card follows too
   }
 
@@ -13593,7 +13621,7 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
   function setKeepServersOnSwitch(on) {
     try { localStorage.setItem(LS.keepServers, on ? '1' : '0'); } catch (_) {}
   }
-  async function switchProjectServers(fromId, toId) {
+  async function switchProjectServers(fromId, toId, showing = 0) {
     const token = ++_switchSeq;
     const from = fromId ? getProject(fromId) : null;
     const to   = toId ? getProject(toId) : null;
@@ -13604,34 +13632,31 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     const busy = ((stopLeaving && (from.servers || []).length) || (to && (to.servers || []).length));
     if (busy) showSwitchBanner(`Switching to ${(to && to.name) || 'project'}`);
     try {
-      // If the Browser is showing a page served by the project we're leaving, it's about
-      // to die — blank it so we don't strand the user on a connection error. Anything
-      // else they were browsing is left alone.
-      const leavingPorts = from ? new Set((from.servers || []).map(x => +x.port).filter(Boolean)) : new Set();
-      const showing = browserLocalPort();
-      // Last look at this project while its server is still up — branch projects sharing
-      // a root too (they each have their own preview, just not their own servers).
-      if (from) await captureProjectPreview(from.id);
-      if (stopLeaving) {
-        await pauseProjectServers(from);
-        if (showing && leavingPorts.has(showing)) ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'about:blank');
-      }
+      // Last look at this project while its page is still in the Browser and its server
+      // still up — branch projects sharing a root too (they each have their own preview,
+      // just not their own servers). `showing` is the port its active tab was on.
+      if (from) await captureProjectPreview(from.id, showing);
+      if (token !== _switchSeq) return;   // a newer switch loads its own page
+      // Now this project's own active tab (activateEntry already swapped the tab strip).
+      // A local server that isn't answering yet gets the Browser's waiting screen, and
+      // main loads the page by itself once it does. No page of its own: the empty screen.
+      const cur = tabs.find(t => t.id === activeTabId);
+      const saved = cur && cur.url && cur.url !== 'about:blank' ? cur.url : '';
+      if (from) ipcRenderer.send(IPC.BROWSER_NAVIGATE, saved || 'about:blank');
+      if (stopLeaving) await pauseProjectServers(from);
       if (token !== _switchSeq) return;
       const primary = to ? await resumeProjectServers(getProject(to.id) || to) : 0;
       if (token !== _switchSeq) return;
       // Storybook only on a real switch — the initial activation has its own re-adopt path.
       if (from && to && typeof switchStorybookToProject === 'function') await switchStorybookToProject(to.rootDir);
-      if (token !== _switchSeq) return;
-      // Point the Browser back at the page you were on in this project; failing that, at
-      // the project we just brought up — once it actually answers.
-      const saved = from && to ? (getProject(to.id) || {}).lastUrl : '';
-      if (saved) {
-        const m = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::(\d+))?/i.exec(saved);
-        const ok = !m || await waitForPort(+(m[1] || 80));
-        if (token !== _switchSeq) return;
-        if (ok) { ipcRenderer.send(IPC.BROWSER_NAVIGATE, saved); return; }
-      }
-      if (primary && await waitForPort(primary) && token === _switchSeq) {
+      if (token !== _switchSeq || !from || !primary) return;
+      // No saved page, or a local one whose server never came back (a port that moved):
+      // open the project we just brought up instead — once it actually answers.
+      const m = saved && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::(\d+))?/i.exec(saved);
+      if (saved && (!m || +(m[1] || 80) === primary || await waitForPort(+(m[1] || 80)))) return;
+      const untouched = () => token === _switchSeq && cur && activeTabId === cur.id
+        && ((cur.url && cur.url !== 'about:blank' ? cur.url : '') === saved);   // you didn't move on meanwhile
+      if (await waitForPort(primary) && untouched()) {
         ipcRenderer.send(IPC.BROWSER_NAVIGATE, 'http://localhost:' + primary);
       }
     } finally {
@@ -13639,14 +13664,23 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
     }
   }
 
-  // The Browser is shared by every project; remember where it was for the one you're
-  // leaving so switching back returns there (localStorage only, not the manifest).
-  function rememberBrowserUrl(id) {
-    const t = (typeof tabs !== 'undefined') ? tabs.find(x => x.id === activeTabId) : null;
-    const url = (t && t.url) || '';
-    if (!getProject(id)) return;
-    if (url && isTransientUrl(url)) return;   // a sign-in hand-off would reopen blank — keep the page before it
-    updateProject(id, p => { if (url && url !== 'about:blank') p.lastUrl = url; else delete p.lastUrl; });
+  // The Browser view is shared by every project, but its tabs are each project's own:
+  // save the set for the one you're leaving so switching back returns to it
+  // (localStorage only, not the manifest). lastUrl = its active tab, kept for older data.
+  function rememberBrowserTabs(id) {
+    if (!id || !getProject(id)) return;
+    const snap = browserTabsSnapshot();
+    if (!snap.tabs.length && snap.transient) return;   // mid sign-in hand-off — keep what was saved before it
+    updateProject(id, p => {
+      if (snap.tabs.length) { p.browserTabs = { tabs: snap.tabs, active: snap.active }; p.lastUrl = (snap.tabs[snap.active] || {}).url; }
+      else { delete p.browserTabs; delete p.lastUrl; }
+    });
+  }
+  // A project's saved tabs — or, from before tab sets, its one remembered page.
+  function savedBrowserTabs(p) {
+    if (!p) return null;
+    if (p.browserTabs && Array.isArray(p.browserTabs.tabs)) return p.browserTabs;
+    return p.lastUrl ? { tabs: [{ url: p.lastUrl, title: 'New Tab' }], active: 0 } : null;
   }
 
   // Pull in servers running inside this project's folder that we didn't start
@@ -13819,10 +13853,9 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
   // parked offscreen, so callers can fire this whenever without checking.
   // hasPreview is only set after a capture actually lands, which is also what
   // stops an idle card from displaying a stale file from a previous session.
-  async function captureProjectPreview(projectId) {
+  async function captureProjectPreview(projectId, port = browserLocalPort()) {
     const p = projectId ? getProject(projectId) : null;
     if (!p) return false;
-    const port = browserLocalPort();
     if (!port || !(p.servers || []).some(s => +s.port === port)) return false;
     const r = await ipcRenderer.invoke(IPC.PROJECT_CAPTURE, { projectId }).catch(() => null);
     if (!r || !r.ok) return false;
@@ -15181,6 +15214,12 @@ if (sbConfig && sbConfig.projectDir) { const sf = document.getElementById('sb-fo
   });
   if (projectTabs) projectTabs.opened(getActiveId());
   window.__projectTabs = projectTabs;   // keyboard shortcuts (SHORTCUT_ACTION) reach it here
+
+  // Launch: the active project's Browser tabs come back. Nothing is loaded here — main
+  // reopens the last page by itself, and its address lands in the active tab.
+  { const saved = savedBrowserTabs(activeProject()); if (saved) loadBrowserTabs(saved); }
+  // Quitting or reloading saves them, not just switching away.
+  window.addEventListener('beforeunload', () => rememberBrowserTabs(getActiveId()));
 })();
 (async () => {
   try {   // sync any already-running instances (e.g. after a renderer-only reload)
