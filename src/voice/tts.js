@@ -85,6 +85,12 @@ function release(file) {
   } catch (_) {}
 }
 
+// Load the voice ahead of time (voice mode on, a message sent, a reply being summarized),
+// so the first words don't wait ~1 s for the model. Only when it's downloaded.
+function warm() {
+  if (engineInstalled() && models.isReady('kokoro')) worker.warm().catch(() => {});
+}
+
 function shutdown() {
   worker.stop();
   try { fs.rmSync(outDir(), { recursive: true, force: true }); } catch (_) {}
@@ -94,4 +100,4 @@ function init({ statusListener } = {}) {
   if (typeof statusListener === 'function') onStatus = statusListener;
 }
 
-module.exports = { init, info, prepare, synth, release, shutdown, engineInstalled, outDir };
+module.exports = { init, info, prepare, synth, release, warm, shutdown, engineInstalled, outDir };

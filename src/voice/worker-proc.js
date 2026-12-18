@@ -73,7 +73,15 @@ function createWorker({ script, args, idleMs = 10 * 60 * 1000 }) {
     });
   }
 
-  return { request, start, stop, running: () => !!proc };
+  // Start now (if it isn't running) and hold off the idle quit, so the next request
+  // doesn't pay the model load.
+  function warm() {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(stop, idleMs);
+    return start();
+  }
+
+  return { request, start, warm, stop, running: () => !!proc };
 }
 
 module.exports = { createWorker, scriptPath };

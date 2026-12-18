@@ -213,12 +213,14 @@ function init({ voice, enhanceSelect, getSession, describe, sendText, interrupt,
       sfx.play('sent'); showHeard(text);
       const links = figmaLinks.splice(0);   // Figma links ride along, one per line, for the Figma MCP
       sendText([text, ...links].filter(Boolean).join('\n'));
+      voice.warm(false);   // the voice + summary model stay loaded through the turn
       paintAttach(); setTimeout(() => showHeard(''), 1500);
     },
     hasAttachments: () => attachments().length > 0 || figmaLinks.length > 0,
     speak: (text) => voice.speak(text, { projectId: projectId() }),
     skipSpeech: () => voice.skip(),
-    spokenVersion: async (reply) => { const r = await voice.summarize(reply); return (r && r.text) || ''; },
+    // The voice loads alongside the summary, in case it went idle during a long turn.
+    spokenVersion: async (reply) => { voice.warm(false); const r = await voice.summarize(reply); return (r && r.text) || ''; },
     interrupt: stopAgent,
     answerPermission: (approve) => { sfx.play(approve ? 'approved' : 'denied'); const s = getSession(); if (s) answerPermission(s, approve); },
     manualSend: manual,

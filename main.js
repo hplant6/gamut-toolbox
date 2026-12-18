@@ -2434,7 +2434,7 @@ ipcMain.handle(IPC.VOICE_SUMMARIZE, async (_, req = {}) => {
   try { return req.kind === 'announce' ? await summarize.announce({ reply: req.reply, steps: req.steps }, opts) : await summarize.speakable(req.reply, opts); }
   catch (e) { return { text: summarize.plain(String(req.reply || '')).slice(0, 300), via: 'plain', error: String((e && e.message) || e) }; }
 });
-ipcMain.on(IPC.VOICE_WARM, (_, { ears } = {}) => { if (ears) asr.warm(); summarize.warm().catch(() => {}); });
+ipcMain.on(IPC.VOICE_WARM, (_, { ears } = {}) => { if (ears) asr.warm(); tts.warm(); summarize.warm().catch(() => {}); });
 ipcMain.handle(IPC.VOICE_MIC_ACCESS, async () => {
   if (process.platform !== 'darwin') return true;   // Windows/Linux: Chromium's own permission (granted by default)
   const { systemPreferences } = require('electron');
