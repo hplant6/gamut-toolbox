@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.35.0] - 2026-12-18
+
+### Added
+- **One canvas per project, in sections.** All of a project's mock-ups live on one canvas now, grouped into titled boxes like Figma's sections, one per request, stacked down the canvas. A new request gets a new section; asking for a change edits the mock-up in place, and only a substantial change gets a new one beside it. Earlier mock-ups are never replaced. Existing canvases are merged in as sections. Drag a section by its title to move it, and double-click the title to rename it.
+- **Add to a section.** Click a section's title and the prompt bar adds to it: the new mock-ups go in a new row inside it, and Claude looks at the earlier ones first.
+- **Sections panel.** A Sections button beside Layers lists every section with how many mock-ups it holds. Click one to go there, double-click to rename it.
+- **Nothing on the canvas is lost.** Gamut keeps the last 10 versions of every mock-up, yours and Claude's. Right-click a mock-up for Earlier versions, or the canvas for Recently deleted, which also brings back mock-ups an agent deleted.
+- **Browser tabs belong to the project.** Each project keeps its own set of Browser tabs, and switching projects brings them back on the page you left.
+
+### Changed
+- **One voice: Android.** The other voices, and a voice per project, are gone, so the voice no longer changes when you switch projects.
+- **Voice mode in a tool looks like it does in the chat.** It takes the place of the tool's text box, and Stop, Clear, mute and a button to leave voice mode sit beside Send.
+- **Voice replies start sooner.** Speech begins about a second after a reply arrives instead of waiting for the whole reply to be turned into speech first.
+
 ## [1.34.0] - 2026-12-17
 
 ### Added
